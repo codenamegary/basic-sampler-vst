@@ -89,6 +89,8 @@ pub(crate) const IID_IEDIT_CONTROLLER: Tuid =
     inline_uid(0xDCD7_BBE3, 0x7742_448D, 0xA874_AACC, 0x979C_759E);
 pub(crate) const IID_IPROCESS_CONTEXT_REQUIREMENTS: Tuid =
     inline_uid(0x2A65_4303, 0xEF76_4E3D, 0x95B5_FE83, 0x730E_F6D0);
+pub(crate) const IID_IPLUG_VIEW: Tuid =
+    inline_uid(0x5BC3_2507, 0xD060_49EA, 0xA615_1B52, 0x2B75_5B29);
 
 // Factory & component constants
 pub(crate) const K_FACTORY_UNICODE: i32 = 1 << 4;
@@ -105,6 +107,7 @@ pub(crate) const K_BUS_OUTPUT: i32 = 1;
 
 // Bus types and flags
 pub(crate) const K_BUS_MAIN: i32 = 0;
+pub(crate) const K_BUS_AUX: i32 = 1;
 pub(crate) const K_BUS_DEFAULT_ACTIVE: u32 = 1 << 0;
 
 // Sample sizes
@@ -114,9 +117,7 @@ pub(crate) const K_SAMPLE_64: i32 = 1;
 // Speaker arrangements
 pub(crate) const K_SPEAKER_L: SpeakerArrangement = 1 << 0;
 pub(crate) const K_SPEAKER_R: SpeakerArrangement = 1 << 1;
-pub(crate) const K_SPEAKER_M: SpeakerArrangement = 1 << 19;
 pub(crate) const K_ARR_STEREO: SpeakerArrangement = K_SPEAKER_L | K_SPEAKER_R;
-pub(crate) const K_ARR_MONO: SpeakerArrangement = K_SPEAKER_M;
 
 // Event types
 pub(crate) const K_EVENT_NOTE_ON: u16 = 0;
@@ -390,6 +391,15 @@ impl Default for ParameterInfo {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ViewRect {
+    pub(crate) left: i32,
+    pub(crate) top: i32,
+    pub(crate) right: i32,
+    pub(crate) bottom: i32,
+}
+
 // Compile-time ABI layout guards for 64-bit VST3 compliance.
 const _: () = {
     assert!(size_of::<PFactoryInfo>() == 452);
@@ -414,6 +424,7 @@ const _: () = {
     assert!(offset_of!(Event, data) == 24);
     assert!(size_of::<ParameterInfo>() == 792);
     assert!(offset_of!(ParameterInfo, default_normalized_value) == 776);
+    assert!(size_of::<ViewRect>() == 16);
 };
 
 // ============================================================================
@@ -578,6 +589,42 @@ pub(crate) struct IProcessContextRequirementsVTable {
     pub(crate) base: FUnknownVTable,
     pub(crate) get_process_context_requirements:
         unsafe extern "system" fn(this: *mut c_void) -> u32,
+}
+
+#[repr(C)]
+pub(crate) struct IPlugViewVTable {
+    pub(crate) base: FUnknownVTable,
+    pub(crate) is_platform_type_supported:
+        unsafe extern "system" fn(this: *mut c_void, platform_type: *const u8) -> TResult,
+    pub(crate) attached: unsafe extern "system" fn(
+        this: *mut c_void,
+        parent: *mut c_void,
+        platform_type: *const u8,
+    ) -> TResult,
+    pub(crate) removed: unsafe extern "system" fn(this: *mut c_void) -> TResult,
+    pub(crate) on_wheel: unsafe extern "system" fn(this: *mut c_void, distance: f32) -> TResult,
+    pub(crate) on_key_down: unsafe extern "system" fn(
+        this: *mut c_void,
+        key: u16,
+        key_code: i16,
+        modifiers: i16,
+    ) -> TResult,
+    pub(crate) on_key_up: unsafe extern "system" fn(
+        this: *mut c_void,
+        key: u16,
+        key_code: i16,
+        modifiers: i16,
+    ) -> TResult,
+    pub(crate) get_size:
+        unsafe extern "system" fn(this: *mut c_void, size: *mut ViewRect) -> TResult,
+    pub(crate) on_size:
+        unsafe extern "system" fn(this: *mut c_void, new_size: *mut ViewRect) -> TResult,
+    pub(crate) on_focus: unsafe extern "system" fn(this: *mut c_void, state: TBool) -> TResult,
+    pub(crate) set_frame:
+        unsafe extern "system" fn(this: *mut c_void, frame: *mut c_void) -> TResult,
+    pub(crate) can_resize: unsafe extern "system" fn(this: *mut c_void) -> TResult,
+    pub(crate) check_size_constraint:
+        unsafe extern "system" fn(this: *mut c_void, rect: *mut ViewRect) -> TResult,
 }
 
 // Host-implemented interfaces called by the plugin

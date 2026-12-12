@@ -1,8 +1,15 @@
-//! Zero-dependency VST3 MIDI sine-wave instrument built directly on the VST3 COM ABI.
+//! Zero-dependency VST3 layered sampler built directly on the VST3 COM ABI and Win32.
 
+#[cfg(any(target_os = "windows", test))]
+mod draw;
 mod plugin;
-mod synth;
+mod sampler;
+mod ui;
+mod view;
 mod vst3;
+mod wav;
+#[cfg(target_os = "windows")]
+mod win32;
 
 use std::ffi::c_void;
 
@@ -46,10 +53,10 @@ mod tests {
         AudioBusBuffers, AudioChannelBuffers, BusInfo, Event, EventData, FUnknownVTable,
         IAudioProcessorVTable, IComponentVTable, IEditControllerVTable, IEventList,
         IEventListVTable, IID_IAUDIO_PROCESSOR, IID_ICOMPONENT, IID_IEDIT_CONTROLLER,
-        IID_IPLUGIN_FACTORY3, IPluginFactory3VTable, K_ARR_STEREO, K_BUS_INPUT, K_BUS_OUTPUT,
-        K_EVENT_NOTE_OFF, K_EVENT_NOTE_ON, K_MEDIA_AUDIO, K_MEDIA_EVENT, K_NOT_IMPLEMENTED,
-        K_RESULT_OK, K_SAMPLE_32, K_SAMPLE_64, NoteOffEvent, NoteOnEvent, PClassInfo2,
-        PFactoryInfo, ParameterInfo, ProcessData, ProcessSetup,
+        IID_IPLUG_VIEW, IID_IPLUGIN_FACTORY3, IPlugViewVTable, IPluginFactory3VTable, K_ARR_STEREO,
+        K_BUS_INPUT, K_BUS_OUTPUT, K_EVENT_NOTE_OFF, K_EVENT_NOTE_ON, K_MEDIA_AUDIO, K_MEDIA_EVENT,
+        K_NOT_IMPLEMENTED, K_RESULT_OK, K_SAMPLE_32, K_SAMPLE_64, NoteOffEvent, NoteOnEvent,
+        PClassInfo2, PFactoryInfo, ParameterInfo, ProcessData, ProcessSetup, ViewRect,
     };
 
     #[repr(C)]
@@ -112,7 +119,7 @@ mod tests {
     };
 
     #[test]
-    fn full_vst3_host_lifecycle_and_midi_sine_output() {
+    fn full_vst3_host_lifecycle_and_midi_sampler_output() {
         assert!(InitDll());
 
         let factory_ptr = GetPluginFactory();
@@ -123,7 +130,6 @@ mod tests {
         unsafe {
             let factory_vt = &*(*(factory_ptr.cast::<*const IPluginFactory3VTable>()));
 
-            // Query IPluginFactory3
             let mut f3_ptr: *mut c_void = ptr::null_mut();
             assert_eq!(
                 (factory_vt.base.query_interface)(
@@ -135,7 +141,6 @@ mod tests {
             );
             assert_eq!(f3_ptr, factory_ptr);
 
-            // Inspect factory & class info
             let mut finfo = PFactoryInfo::default();
             assert_eq!(
                 (factory_vt.get_factory_info)(factory_ptr, &mut finfo),
@@ -148,9 +153,8 @@ mod tests {
                 (factory_vt.get_class_info2)(factory_ptr, 0, &mut cinfo),
                 K_RESULT_OK,
             );
-            assert_eq!(cinfo.cid, plugin::SINE_SYNTH_CID);
+            assert_eq!(cinfo.cid, plugin::SAMPLER_CID);
 
-            // Instantiate IComponent
             let mut comp_ptr: *mut c_void = ptr::null_mut();
             assert_eq!(
                 (factory_vt.create_instance)(
@@ -165,11 +169,9 @@ mod tests {
             let comp_vt = &*(*(comp_ptr.cast::<*const IComponentVTable>()));
 
             assert_eq!((comp_vt.initialize)(comp_ptr, ptr::null_mut()), K_RESULT_OK);
-
-            // Verify buses: 1 audio out (stereo), 1 event in (MIDI)
             assert_eq!(
                 (comp_vt.get_bus_count)(comp_ptr, K_MEDIA_AUDIO, K_BUS_INPUT),
-                0
+                2
             );
             assert_eq!(
                 (comp_vt.get_bus_count)(comp_ptr, K_MEDIA_AUDIO, K_BUS_OUTPUT),
@@ -180,6 +182,22 @@ mod tests {
                 1
             );
 
+            let mut main_in_info = BusInfo::default();
+            assert_eq!(
+                (comp_vt.get_bus_info)(comp_ptr, K_MEDIA_AUDIO, K_BUS_INPUT, 0, &mut main_in_info),
+                K_RESULT_OK,
+            );
+            assert_eq!(main_in_info.bus_type, vst3::K_BUS_MAIN);
+            assert_eq!(main_in_info.channel_count, 2);
+
+            let mut aux_in_info = BusInfo::default();
+            assert_eq!(
+                (comp_vt.get_bus_info)(comp_ptr, K_MEDIA_AUDIO, K_BUS_INPUT, 1, &mut aux_in_info),
+                K_RESULT_OK,
+            );
+            assert_eq!(aux_in_info.bus_type, vst3::K_BUS_AUX);
+            assert_eq!(aux_in_info.channel_count, 2);
+
             let mut bus = BusInfo::default();
             assert_eq!(
                 (comp_vt.get_bus_info)(comp_ptr, K_MEDIA_AUDIO, K_BUS_OUTPUT, 0, &mut bus),
@@ -187,7 +205,6 @@ mod tests {
             );
             assert_eq!(bus.channel_count, 2);
 
-            // Query IAudioProcessor and IEditController on the same component
             let mut proc_ptr: *mut c_void = ptr::null_mut();
             assert_eq!(
                 (comp_vt.base.query_interface)(
@@ -210,7 +227,6 @@ mod tests {
             );
             let ctrl_vt = &*(*(ctrl_ptr.cast::<*const IEditControllerVTable>()));
 
-            // Check Gain parameter and string formatting
             assert_eq!((ctrl_vt.get_parameter_count)(ctrl_ptr), 1);
             let mut pinfo = ParameterInfo::default();
             assert_eq!(
@@ -221,14 +237,28 @@ mod tests {
                 (ctrl_vt.set_param_normalized)(ctrl_ptr, 0, 1.0),
                 K_RESULT_OK
             );
-            let mut formatted = [0u16; 128];
+
+            // Create and inspect IPlugView ("editor")
+            let view_ptr = (ctrl_vt.create_view)(ctrl_ptr, c"editor".as_ptr().cast::<u8>());
+            assert!(!view_ptr.is_null());
+            let view_vt = &*(*(view_ptr.cast::<*const IPlugViewVTable>()));
+            let mut queried_view: *mut c_void = ptr::null_mut();
             assert_eq!(
-                (ctrl_vt.get_param_string_by_value)(ctrl_ptr, 0, 0.8, &mut formatted),
+                (view_vt.base.query_interface)(
+                    view_ptr,
+                    IID_IPLUG_VIEW.as_ptr(),
+                    &mut queried_view,
+                ),
                 K_RESULT_OK,
             );
-            assert_eq!(&formatted[..3], &[u16::from(b'8'), u16::from(b'0'), 0]);
+            let mut rect = ViewRect::default();
+            assert_eq!((view_vt.get_size)(view_ptr, &mut rect), K_RESULT_OK);
+            assert_eq!(rect.right - rect.left, ui::VIEW_WIDTH);
+            assert_eq!(rect.bottom - rect.top, ui::VIEW_HEIGHT);
+            assert_eq!((view_vt.base.release)(queried_view), 1);
+            assert_eq!((view_vt.base.release)(view_ptr), 0);
 
-            // Setup processing (48 kHz, 32-bit and 64-bit supported)
+            // Setup processing (48 kHz)
             assert_eq!(
                 (proc_vt.can_process_sample_size)(proc_ptr, K_SAMPLE_32),
                 K_RESULT_OK
@@ -256,7 +286,7 @@ mod tests {
             assert_eq!((comp_vt.set_active)(comp_ptr, 1), K_RESULT_OK);
             assert_eq!((proc_vt.set_processing)(proc_ptr, 1), K_RESULT_OK);
 
-            // Process a block with MIDI Note On at sample 10
+            // Process a block with MIDI Note On at C3 (MIDI 48) at sample 10
             let mut left = [0.0_f32; 512];
             let mut right = [0.0_f32; 512];
             let mut ch_ptrs = [left.as_mut_ptr(), right.as_mut_ptr()];
@@ -279,7 +309,7 @@ mod tests {
                     data: EventData {
                         note_on: NoteOnEvent {
                             channel: 0,
-                            pitch: 69,
+                            pitch: 48,
                             tuning: 0.0,
                             velocity: 1.0,
                             length: 0,
@@ -306,17 +336,15 @@ mod tests {
 
             assert_eq!((proc_vt.process)(proc_ptr, &mut process_data), K_RESULT_OK);
 
-            // First 10 samples before Note On must be silent; samples after must be stereo sine.
             for i in 0..10 {
                 assert_eq!(left[i], 0.0);
                 assert_eq!(right[i], 0.0);
             }
             let peak = left[10..].iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
-            assert!(peak > 0.2, "expected sine audio, got peak {peak}");
-            assert_eq!(left, right);
+            assert!(peak > 0.1, "expected starter sample audio, got peak {peak}");
             assert_eq!(out_bus.silence_flags, 0);
 
-            // Send Note Off and confirm silence after release tail
+            // Send Note Off and confirm release returns to silence
             event_list.events = vec![Event {
                 bus_index: 0,
                 sample_offset: 0,
@@ -326,7 +354,7 @@ mod tests {
                 data: EventData {
                     note_off: NoteOffEvent {
                         channel: 0,
-                        pitch: 69,
+                        pitch: 48,
                         velocity: 0.0,
                         note_id: 42,
                         tuning: 0.0,
@@ -336,13 +364,12 @@ mod tests {
             assert_eq!((proc_vt.process)(proc_ptr, &mut process_data), K_RESULT_OK);
 
             event_list.events.clear();
-            for _ in 0..4 {
+            for _ in 0..30 {
                 assert_eq!((proc_vt.process)(proc_ptr, &mut process_data), K_RESULT_OK);
             }
             assert!(left.iter().all(|&s| s == 0.0));
             assert_eq!(out_bus.silence_flags, 0b11);
 
-            // Clean teardown and ref-count release
             assert_eq!((proc_vt.set_processing)(proc_ptr, 0), K_RESULT_OK);
             assert_eq!((comp_vt.set_active)(comp_ptr, 0), K_RESULT_OK);
             assert_eq!((comp_vt.terminate)(comp_ptr), K_RESULT_OK);

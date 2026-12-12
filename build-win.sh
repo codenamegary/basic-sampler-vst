@@ -2,7 +2,7 @@
 set -euo pipefail
 
 TARGET="x86_64-pc-windows-gnu"
-PLUGIN_NAME="SineWave"
+PLUGIN_NAME="Sampler"
 BUNDLE_DIR="dist/${PLUGIN_NAME}.vst3/Contents/x86_64-win"
 OUT_BIN="${BUNDLE_DIR}/${PLUGIN_NAME}.vst3"
 
@@ -20,7 +20,7 @@ fi
 cargo build --release --target "${TARGET}"
 
 mkdir -p "${BUNDLE_DIR}"
-cp "target/${TARGET}/release/sine_wave.dll" "${OUT_BIN}"
+cp "target/${TARGET}/release/sampler.dll" "${OUT_BIN}"
 
 echo "Built VST3 bundle: ${OUT_BIN}"
 

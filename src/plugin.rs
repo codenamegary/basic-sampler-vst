@@ -1,49 +1,55 @@
-//! Single-component VST3 plugin (`IComponent` + `IAudioProcessor` + `IEditController`)
+//! Single-component VST3 sampler plugin (`IComponent` + `IAudioProcessor` + `IEditController`)
 //! and `IPluginFactory3` singleton.
 
 use std::cell::UnsafeCell;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::mem::offset_of;
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-use crate::synth::SineSynth;
+use crate::sampler::SamplerEngine;
+use crate::ui::{DEFAULT_GAIN, SharedAudioBridge, UiNoteEvent};
+use crate::view::SamplerView;
 use crate::vst3::{
-    BusInfo, Event, FUnknown, FUnknownVTable, IAudioProcessorVTable, IBStream, IComponentVTable,
-    IEditControllerVTable, IEventList, IID_FUNKNOWN, IID_IAUDIO_PROCESSOR, IID_ICOMPONENT,
-    IID_IEDIT_CONTROLLER, IID_IPLUGIN_BASE, IID_IPLUGIN_FACTORY, IID_IPLUGIN_FACTORY2,
-    IID_IPLUGIN_FACTORY3, IID_IPROCESS_CONTEXT_REQUIREMENTS, IPluginFactory3VTable,
-    IProcessContextRequirementsVTable, K_ARR_MONO, K_ARR_STEREO, K_BUS_DEFAULT_ACTIVE, K_BUS_INPUT,
-    K_BUS_MAIN, K_BUS_OUTPUT, K_EVENT_NOTE_OFF, K_EVENT_NOTE_ON, K_FACTORY_UNICODE,
-    K_INVALID_ARGUMENT, K_MANY_INSTANCES, K_MEDIA_AUDIO, K_MEDIA_EVENT, K_NO_INTERFACE,
-    K_NOT_IMPLEMENTED, K_PARAM_CAN_AUTOMATE, K_RESULT_FALSE, K_RESULT_OK, K_RESULT_TRUE,
-    K_SAMPLE_32, K_SAMPLE_64, K_SIMPLE_MODE_SUPPORTED, PClassInfo, PClassInfo2, PClassInfoW,
-    PFactoryInfo, ParamId, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
-    SpeakerArrangement, String128, TBool, TResult, Tuid, copy_ascii, copy_utf16, inline_uid,
-    uid_eq,
+    AudioBusBuffers, BusInfo, Event, FUnknown, FUnknownVTable, IAudioProcessorVTable, IBStream,
+    IComponentVTable, IEditControllerVTable, IEventList, IID_FUNKNOWN, IID_IAUDIO_PROCESSOR,
+    IID_ICOMPONENT, IID_IEDIT_CONTROLLER, IID_IPLUGIN_BASE, IID_IPLUGIN_FACTORY,
+    IID_IPLUGIN_FACTORY2, IID_IPLUGIN_FACTORY3, IID_IPROCESS_CONTEXT_REQUIREMENTS,
+    IPluginFactory3VTable, IProcessContextRequirementsVTable, K_ARR_STEREO, K_BUS_AUX,
+    K_BUS_DEFAULT_ACTIVE, K_BUS_INPUT, K_BUS_MAIN, K_BUS_OUTPUT, K_EVENT_NOTE_OFF, K_EVENT_NOTE_ON,
+    K_FACTORY_UNICODE, K_INVALID_ARGUMENT, K_MANY_INSTANCES, K_MEDIA_AUDIO, K_MEDIA_EVENT,
+    K_NO_INTERFACE, K_NOT_IMPLEMENTED, K_PARAM_CAN_AUTOMATE, K_RESULT_FALSE, K_RESULT_OK,
+    K_RESULT_TRUE, K_SAMPLE_32, K_SAMPLE_64, K_SIMPLE_MODE_SUPPORTED, PClassInfo, PClassInfo2,
+    PClassInfoW, PFactoryInfo, ParamId, ParamValue, ParameterInfo, ProcessData, ProcessSetup,
+    RoutingInfo, SpeakerArrangement, String128, TBool, TResult, Tuid, copy_ascii, copy_utf16,
+    inline_uid, uid_eq,
 };
 
-pub(crate) const SINE_SYNTH_CID: Tuid =
-    inline_uid(0x5341_4D50, 0x4C45_5231, 0x5349_4E45, 0x5741_5645);
+pub(crate) const SAMPLER_CID: Tuid = inline_uid(0x5341_4D50, 0x4C45_5231, 0x5349_4E45, 0x5741_5645);
 
 const VENDOR: &str = "Sampler Dev";
 const URL: &str = "https://github.com/codenamegary/sampler";
 const EMAIL: &str = "dev@localhost";
-const PLUGIN_NAME: &str = "SineWave";
-const PLUGIN_VERSION: &str = "0.1.0";
+const PLUGIN_NAME: &str = "Sampler";
+const PLUGIN_VERSION: &str = "0.2.0";
 const SDK_VERSION: &str = "VST 3.7.0";
 const CATEGORY_AUDIO_MODULE: &str = "Audio Module Class";
-const SUBCATEGORY_INSTRUMENT: &str = "Instrument|Synth";
+const SUBCATEGORY_SAMPLER: &str = "Instrument|Sampler";
 
 const PARAM_GAIN_ID: ParamId = 0;
-const DEFAULT_GAIN: f64 = 0.8;
+
+struct AudioState {
+    engine: SamplerEngine,
+    synced_revision: u64,
+}
 
 // ============================================================================
 // Single-component VST3 plugin (IComponent + IAudioProcessor + IEditController)
 // ============================================================================
 
 #[repr(C)]
-pub(crate) struct SineSynthPlugin {
+pub(crate) struct SamplerPlugin {
     component_vtable: *const IComponentVTable,
     processor_vtable: *const IAudioProcessorVTable,
     controller_vtable: *const IEditControllerVTable,
@@ -51,23 +57,25 @@ pub(crate) struct SineSynthPlugin {
     ref_count: AtomicU32,
     initialized: AtomicBool,
     active: AtomicBool,
+    input_bus_active: [AtomicBool; 2],
     output_bus_active: AtomicBool,
     event_bus_active: AtomicBool,
+    input_arrangements: [AtomicU64; 2],
     output_arrangement: AtomicU64,
-    master_gain_bits: AtomicU64,
+    bridge: Arc<SharedAudioBridge>,
     component_handler: AtomicPtr<FUnknown>,
-    synth: UnsafeCell<SineSynth>,
+    audio: UnsafeCell<AudioState>,
 }
 
-// SAFETY: All control fields use atomics, and the VST3 specification guarantees
-// UI-thread lifecycle calls (setupProcessing/setActive/setProcessing) never run
-// concurrently with real-time audio-thread process() calls on `synth`.
-unsafe impl Send for SineSynthPlugin {}
-// SAFETY: Shared access through COM pointers only mutates atomics or accesses
-// `synth` according to the VST3 single-writer threading contract described above.
-unsafe impl Sync for SineSynthPlugin {}
+// SAFETY: All control fields use atomics or `SharedAudioBridge`, and the VST3 specification
+// guarantees UI-thread lifecycle calls (setupProcessing/setActive/setProcessing) never run
+// concurrently with real-time audio-thread process() calls on `audio`.
+unsafe impl Send for SamplerPlugin {}
+// SAFETY: Shared access through COM pointers only mutates atomics/bridge or accesses
+// `audio` according to the VST3 single-writer threading contract described above.
+unsafe impl Sync for SamplerPlugin {}
 
-impl SineSynthPlugin {
+impl SamplerPlugin {
     fn new() -> Self {
         Self {
             component_vtable: &COMPONENT_VTABLE,
@@ -77,27 +85,35 @@ impl SineSynthPlugin {
             ref_count: AtomicU32::new(0),
             initialized: AtomicBool::new(false),
             active: AtomicBool::new(false),
+            input_bus_active: [AtomicBool::new(true), AtomicBool::new(true)],
             output_bus_active: AtomicBool::new(true),
             event_bus_active: AtomicBool::new(true),
+            input_arrangements: [AtomicU64::new(K_ARR_STEREO), AtomicU64::new(K_ARR_STEREO)],
             output_arrangement: AtomicU64::new(K_ARR_STEREO),
-            master_gain_bits: AtomicU64::new(DEFAULT_GAIN.to_bits()),
+            bridge: Arc::new(SharedAudioBridge::new()),
             component_handler: AtomicPtr::new(ptr::null_mut()),
-            synth: UnsafeCell::new(SineSynth::default()),
+            audio: UnsafeCell::new(AudioState {
+                engine: SamplerEngine::default(),
+                synced_revision: 0,
+            }),
         }
     }
 
     fn gain(&self) -> f64 {
-        f64::from_bits(self.master_gain_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        self.bridge.gain()
     }
 
     fn set_gain(&self, value: f64) {
-        let clamped = if value.is_finite() {
-            value.clamp(0.0, 1.0)
-        } else {
-            DEFAULT_GAIN
-        };
-        self.master_gain_bits
-            .store(clamped.to_bits(), Ordering::Relaxed);
+        self.bridge.set_gain(value);
+    }
+
+    fn input_channel_count(&self, index: usize) -> i32 {
+        i32::try_from(
+            self.input_arrangements[index]
+                .load(Ordering::Relaxed)
+                .count_ones(),
+        )
+        .unwrap_or(2)
     }
 
     fn output_channel_count(&self) -> i32 {
@@ -118,52 +134,52 @@ impl SineSynthPlugin {
     }
 }
 
-impl Drop for SineSynthPlugin {
+impl Drop for SamplerPlugin {
     fn drop(&mut self) {
         self.release_component_handler();
     }
 }
 
 #[inline]
-fn from_component(this: *mut c_void) -> *mut SineSynthPlugin {
-    this.cast::<SineSynthPlugin>()
+fn from_component(this: *mut c_void) -> *mut SamplerPlugin {
+    this.cast::<SamplerPlugin>()
 }
 
 #[inline]
-unsafe fn from_processor(this: *mut c_void) -> *mut SineSynthPlugin {
+unsafe fn from_processor(this: *mut c_void) -> *mut SamplerPlugin {
     // SAFETY: Caller passes a valid `IAudioProcessor` interface pointer pointing
-    // to the `processor_vtable` field inside a `SineSynthPlugin` allocation.
+    // to the `processor_vtable` field inside a `SamplerPlugin` allocation.
     unsafe {
         this.cast::<u8>()
-            .sub(offset_of!(SineSynthPlugin, processor_vtable))
+            .sub(offset_of!(SamplerPlugin, processor_vtable))
     }
-    .cast::<SineSynthPlugin>()
+    .cast::<SamplerPlugin>()
 }
 
 #[inline]
-unsafe fn from_controller(this: *mut c_void) -> *mut SineSynthPlugin {
+unsafe fn from_controller(this: *mut c_void) -> *mut SamplerPlugin {
     // SAFETY: Caller passes a valid `IEditController` interface pointer pointing
-    // to the `controller_vtable` field inside a `SineSynthPlugin` allocation.
+    // to the `controller_vtable` field inside a `SamplerPlugin` allocation.
     unsafe {
         this.cast::<u8>()
-            .sub(offset_of!(SineSynthPlugin, controller_vtable))
+            .sub(offset_of!(SamplerPlugin, controller_vtable))
     }
-    .cast::<SineSynthPlugin>()
+    .cast::<SamplerPlugin>()
 }
 
 #[inline]
-unsafe fn from_context_req(this: *mut c_void) -> *mut SineSynthPlugin {
+unsafe fn from_context_req(this: *mut c_void) -> *mut SamplerPlugin {
     // SAFETY: Caller passes a valid `IProcessContextRequirements` pointer pointing
-    // to the `context_req_vtable` field inside a `SineSynthPlugin` allocation.
+    // to the `context_req_vtable` field inside a `SamplerPlugin` allocation.
     unsafe {
         this.cast::<u8>()
-            .sub(offset_of!(SineSynthPlugin, context_req_vtable))
+            .sub(offset_of!(SamplerPlugin, context_req_vtable))
     }
-    .cast::<SineSynthPlugin>()
+    .cast::<SamplerPlugin>()
 }
 
 unsafe fn plugin_query_interface(
-    plugin: *mut SineSynthPlugin,
+    plugin: *mut SamplerPlugin,
     iid: *const u8,
     obj: *mut *mut c_void,
 ) -> TResult {
@@ -190,7 +206,7 @@ unsafe fn plugin_query_interface(
         }
     };
 
-    // SAFETY: `plugin` is a valid heap-allocated `SineSynthPlugin` and `obj` is non-null.
+    // SAFETY: `plugin` is a valid heap-allocated `SamplerPlugin` and `obj` is non-null.
     unsafe {
         (*plugin).ref_count.fetch_add(1, Ordering::Relaxed);
         *obj = iface_ptr;
@@ -198,13 +214,13 @@ unsafe fn plugin_query_interface(
     K_RESULT_OK
 }
 
-unsafe fn plugin_add_ref(plugin: *mut SineSynthPlugin) -> u32 {
-    // SAFETY: `plugin` is a live `SineSynthPlugin` with ref_count >= 1.
+unsafe fn plugin_add_ref(plugin: *mut SamplerPlugin) -> u32 {
+    // SAFETY: `plugin` is a live `SamplerPlugin` with ref_count >= 1.
     unsafe { (*plugin).ref_count.fetch_add(1, Ordering::Relaxed) + 1 }
 }
 
-unsafe fn plugin_release(plugin: *mut SineSynthPlugin) -> u32 {
-    // SAFETY: `plugin` is a live `SineSynthPlugin` allocated via `Box::into_raw`.
+unsafe fn plugin_release(plugin: *mut SamplerPlugin) -> u32 {
+    // SAFETY: `plugin` is a live `SamplerPlugin` allocated via `Box::into_raw`.
     let prev = unsafe { (*plugin).ref_count.fetch_sub(1, Ordering::Release) };
     if prev == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
@@ -313,7 +329,6 @@ unsafe extern "system" fn comp_get_controller_class_id(
         // SAFETY: Host provides a 16-byte writable `TUID` buffer per VST3 spec.
         unsafe { ptr::write_bytes(class_id, 0, 16) };
     }
-    // Single-component effect: host queries IEditController directly on this object.
     K_NOT_IMPLEMENTED
 }
 
@@ -323,6 +338,7 @@ unsafe extern "system" fn comp_set_io_mode(_this: *mut c_void, _mode: i32) -> TR
 
 unsafe extern "system" fn comp_get_bus_count(_this: *mut c_void, media_type: i32, dir: i32) -> i32 {
     match (media_type, dir) {
+        (K_MEDIA_AUDIO, K_BUS_INPUT) => 2,
         (K_MEDIA_AUDIO, K_BUS_OUTPUT) | (K_MEDIA_EVENT, K_BUS_INPUT) => 1,
         _ => 0,
     }
@@ -335,13 +351,31 @@ unsafe extern "system" fn comp_get_bus_info(
     index: i32,
     bus: *mut BusInfo,
 ) -> TResult {
-    if bus.is_null() || index != 0 {
+    if bus.is_null() {
         return K_INVALID_ARGUMENT;
     }
     // SAFETY: `this` is a live `IComponent` pointer and `bus` is a valid host output struct.
     let (plugin, out) = unsafe { (&*from_component(this), &mut *bus) };
-    match (media_type, dir) {
-        (K_MEDIA_AUDIO, K_BUS_OUTPUT) => {
+    match (media_type, dir, index) {
+        (K_MEDIA_AUDIO, K_BUS_INPUT, 0) => {
+            out.media_type = K_MEDIA_AUDIO;
+            out.direction = K_BUS_INPUT;
+            out.channel_count = plugin.input_channel_count(0);
+            copy_utf16(&mut out.name, "Audio In");
+            out.bus_type = K_BUS_MAIN;
+            out.flags = K_BUS_DEFAULT_ACTIVE;
+            K_RESULT_OK
+        }
+        (K_MEDIA_AUDIO, K_BUS_INPUT, 1) => {
+            out.media_type = K_MEDIA_AUDIO;
+            out.direction = K_BUS_INPUT;
+            out.channel_count = plugin.input_channel_count(1);
+            copy_utf16(&mut out.name, "Sidechain In");
+            out.bus_type = K_BUS_AUX;
+            out.flags = K_BUS_DEFAULT_ACTIVE;
+            K_RESULT_OK
+        }
+        (K_MEDIA_AUDIO, K_BUS_OUTPUT, 0) => {
             out.media_type = K_MEDIA_AUDIO;
             out.direction = K_BUS_OUTPUT;
             out.channel_count = plugin.output_channel_count();
@@ -350,7 +384,7 @@ unsafe extern "system" fn comp_get_bus_info(
             out.flags = K_BUS_DEFAULT_ACTIVE;
             K_RESULT_OK
         }
-        (K_MEDIA_EVENT, K_BUS_INPUT) => {
+        (K_MEDIA_EVENT, K_BUS_INPUT, 0) => {
             out.media_type = K_MEDIA_EVENT;
             out.direction = K_BUS_INPUT;
             out.channel_count = 16;
@@ -390,18 +424,21 @@ unsafe extern "system" fn comp_activate_bus(
     index: i32,
     state: TBool,
 ) -> TResult {
-    if index != 0 {
-        return K_INVALID_ARGUMENT;
-    }
     // SAFETY: `this` is a live `IComponent` pointer.
     let plugin = unsafe { &*from_component(this) };
     let enabled = state != 0;
-    match (media_type, dir) {
-        (K_MEDIA_AUDIO, K_BUS_OUTPUT) => {
+    match (media_type, dir, index) {
+        (K_MEDIA_AUDIO, K_BUS_INPUT, 0 | 1) => {
+            let idx = usize::try_from(index).unwrap_or(0);
+            plugin.input_bus_active[idx].store(enabled, Ordering::Relaxed);
+            plugin.bridge.set_diag_input_active(idx, enabled);
+            K_RESULT_OK
+        }
+        (K_MEDIA_AUDIO, K_BUS_OUTPUT, 0) => {
             plugin.output_bus_active.store(enabled, Ordering::Relaxed);
             K_RESULT_OK
         }
-        (K_MEDIA_EVENT, K_BUS_INPUT) => {
+        (K_MEDIA_EVENT, K_BUS_INPUT, 0) => {
             plugin.event_bus_active.store(enabled, Ordering::Relaxed);
             K_RESULT_OK
         }
@@ -416,44 +453,58 @@ unsafe extern "system" fn comp_set_active(this: *mut c_void, state: TBool) -> TR
     plugin.active.store(active, Ordering::Release);
     if !active {
         // SAFETY: VST3 guarantees `process()` is not running when `setActive(false)` is called.
-        unsafe { (*plugin.synth.get()).reset() };
+        unsafe { (*plugin.audio.get()).engine.reset() };
     }
     K_RESULT_OK
 }
 
-unsafe fn read_state_stream(plugin: &SineSynthPlugin, stream: *mut IBStream) -> TResult {
+unsafe fn read_state_stream(plugin: &SamplerPlugin, stream: *mut IBStream) -> TResult {
     if stream.is_null() {
         return K_INVALID_ARGUMENT;
     }
-    let mut bytes = [0u8; 8];
-    let mut bytes_read: i32 = 0;
-    // SAFETY: `stream` is a non-null host `IBStream` pointer with a valid vtable.
-    let res = unsafe {
-        ((*(*stream).vtable).read)(
-            stream,
-            bytes.as_mut_ptr().cast::<c_void>(),
-            8,
-            &mut bytes_read,
-        )
+    let mut all_bytes = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        let mut bytes_read: i32 = 0;
+        // SAFETY: `stream` is a non-null host `IBStream` pointer with a valid vtable.
+        let res = unsafe {
+            ((*(*stream).vtable).read)(
+                stream,
+                chunk.as_mut_ptr().cast::<c_void>(),
+                i32::try_from(chunk.len()).unwrap_or(512),
+                &mut bytes_read,
+            )
+        };
+        if res != K_RESULT_OK || bytes_read <= 0 {
+            break;
+        }
+        let n = usize::try_from(bytes_read).unwrap_or(0).min(chunk.len());
+        all_bytes.extend_from_slice(&chunk[..n]);
+        if all_bytes.len() >= 64_000_000 {
+            break;
+        }
+    }
+    if !all_bytes.is_empty() {
+        plugin.bridge.restore_state(&all_bytes);
+    }
+    K_RESULT_OK
+}
+
+unsafe fn write_state_stream(plugin: &SamplerPlugin, stream: *mut IBStream) -> TResult {
+    if stream.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    let bytes = plugin.bridge.serialize_state();
+    let Ok(len) = i32::try_from(bytes.len()) else {
+        return K_INVALID_ARGUMENT;
     };
-    if res == K_RESULT_OK && bytes_read == 8 {
-        plugin.set_gain(f64::from_le_bytes(bytes));
-    }
-    K_RESULT_OK
-}
-
-unsafe fn write_state_stream(plugin: &SineSynthPlugin, stream: *mut IBStream) -> TResult {
-    if stream.is_null() {
-        return K_INVALID_ARGUMENT;
-    }
-    let bytes = plugin.gain().to_le_bytes();
     let mut bytes_written: i32 = 0;
     // SAFETY: `stream` is a non-null host `IBStream` pointer with a valid vtable.
     unsafe {
         ((*(*stream).vtable).write)(
             stream,
             bytes.as_ptr().cast::<c_void>(),
-            8,
+            len,
             &mut bytes_written,
         )
     }
@@ -473,27 +524,55 @@ unsafe extern "system" fn comp_get_state(this: *mut c_void, state: *mut IBStream
 
 unsafe extern "system" fn proc_set_bus_arrangements(
     this: *mut c_void,
-    _inputs: *mut SpeakerArrangement,
+    inputs: *mut SpeakerArrangement,
     num_ins: i32,
     outputs: *mut SpeakerArrangement,
     num_outs: i32,
 ) -> TResult {
     // SAFETY: `this` is a live `IAudioProcessor` pointer.
     let plugin = unsafe { &*from_processor(this) };
-    if num_ins == 0 && num_outs == 1 && !outputs.is_null() {
+
+    let mut accepted = num_outs == 1 && !outputs.is_null();
+    if accepted {
         // SAFETY: `num_outs == 1` and `outputs` is non-null per host contract.
-        let requested = unsafe { *outputs };
-        if requested == K_ARR_STEREO || requested == K_ARR_MONO {
+        let req_out = unsafe { *outputs };
+        let out_ch = req_out.count_ones();
+        if out_ch == 1 || out_ch == 2 {
+            plugin.output_arrangement.store(req_out, Ordering::Relaxed);
+        } else {
             plugin
                 .output_arrangement
-                .store(requested, Ordering::Relaxed);
-            return K_RESULT_TRUE;
+                .store(K_ARR_STEREO, Ordering::Relaxed);
+            accepted = false;
         }
     }
-    plugin
-        .output_arrangement
-        .store(K_ARR_STEREO, Ordering::Relaxed);
-    K_RESULT_FALSE
+
+    if (0..=2).contains(&num_ins) {
+        if !inputs.is_null() {
+            let count = usize::try_from(num_ins).unwrap_or(0);
+            for i in 0..count {
+                // SAFETY: `i < num_ins` and `inputs` is non-null per host contract.
+                let req_in = unsafe { *inputs.add(i) };
+                let in_ch = req_in.count_ones();
+                if in_ch == 1 || in_ch == 2 {
+                    plugin.input_arrangements[i].store(req_in, Ordering::Relaxed);
+                } else if in_ch == 0 {
+                    plugin.input_arrangements[i].store(K_ARR_STEREO, Ordering::Relaxed);
+                } else {
+                    plugin.input_arrangements[i].store(K_ARR_STEREO, Ordering::Relaxed);
+                    accepted = false;
+                }
+            }
+        }
+    } else {
+        accepted = false;
+    }
+
+    if accepted {
+        K_RESULT_TRUE
+    } else {
+        K_RESULT_FALSE
+    }
 }
 
 unsafe extern "system" fn proc_get_bus_arrangement(
@@ -505,16 +584,19 @@ unsafe extern "system" fn proc_get_bus_arrangement(
     if arr.is_null() {
         return K_INVALID_ARGUMENT;
     }
-    if dir == K_BUS_OUTPUT && index == 0 {
-        // SAFETY: `this` is a live `IAudioProcessor` pointer and `arr` is non-null.
-        let plugin = unsafe { &*from_processor(this) };
-        let current = plugin.output_arrangement.load(Ordering::Relaxed);
-        // SAFETY: `arr` was checked non-null and points to writable host memory.
-        unsafe { *arr = current };
-        K_RESULT_OK
-    } else {
-        K_INVALID_ARGUMENT
-    }
+    // SAFETY: `this` is a live `IAudioProcessor` pointer and `arr` is non-null.
+    let plugin = unsafe { &*from_processor(this) };
+    let current = match (dir, index) {
+        (K_BUS_INPUT, 0 | 1) => {
+            let idx = usize::try_from(index).unwrap_or(0);
+            plugin.input_arrangements[idx].load(Ordering::Relaxed)
+        }
+        (K_BUS_OUTPUT, 0) => plugin.output_arrangement.load(Ordering::Relaxed),
+        _ => return K_INVALID_ARGUMENT,
+    };
+    // SAFETY: `arr` was checked non-null and points to writable host memory.
+    unsafe { *arr = current };
+    K_RESULT_OK
 }
 
 unsafe extern "system" fn proc_can_process_sample_size(
@@ -541,12 +623,13 @@ unsafe extern "system" fn proc_setup_processing(
     }
     // SAFETY: `this` is a live `IAudioProcessor` pointer, `setup` is non-null, and VST3
     // guarantees `setupProcessing` is called while deactivated (no concurrent `process()`).
-    let (synth, sample_rate) = unsafe {
+    let (plugin, audio, sample_rate) = unsafe {
         let plugin = &*from_processor(this);
-        (&mut *plugin.synth.get(), (*setup).sample_rate)
+        (plugin, &mut *plugin.audio.get(), (*setup).sample_rate)
     };
-    synth.set_sample_rate(sample_rate);
-    synth.reset();
+    plugin.bridge.set_sample_rate(sample_rate);
+    audio.engine.set_sample_rate(sample_rate);
+    audio.engine.reset();
     K_RESULT_OK
 }
 
@@ -554,7 +637,7 @@ unsafe extern "system" fn proc_set_processing(this: *mut c_void, state: TBool) -
     if state == 0 {
         // SAFETY: `this` is a live `IAudioProcessor` pointer and `process()` is not active
         // during `setProcessing(false)` per VST3 threading rules.
-        unsafe { (*(*from_processor(this)).synth.get()).reset() };
+        unsafe { (*(*from_processor(this)).audio.get()).engine.reset() };
     }
     K_RESULT_OK
 }
@@ -566,7 +649,6 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
     // SAFETY: `this` is a live `IAudioProcessor` pointer and `data_ptr` is non-null.
     let (plugin, data) = unsafe { (&*from_processor(this), &*data_ptr) };
 
-    // Apply incoming parameter automation changes first.
     if !data.input_parameter_changes.is_null() {
         // SAFETY: `input_parameter_changes` is a valid host `IParameterChanges` COM pointer.
         unsafe { apply_parameter_changes(plugin, data.input_parameter_changes) };
@@ -575,7 +657,20 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
     let Ok(sample_count) = usize::try_from(data.num_samples) else {
         return K_RESULT_OK;
     };
-    if sample_count == 0 || data.num_outputs <= 0 || data.outputs.is_null() {
+    if sample_count == 0 {
+        return K_RESULT_OK;
+    }
+
+    // Capture incoming sidechain audio lock-free whenever an input bus is supplied.
+    if data.num_inputs > 0 && !data.inputs.is_null() {
+        // SAFETY: `num_inputs > 0` and `inputs` is non-null per host contract.
+        unsafe { capture_sidechain_input(plugin, data, sample_count) };
+    } else {
+        plugin.bridge.update_input_diag(data.num_inputs, 0, 0);
+        plugin.bridge.update_input_peak(0.0);
+    }
+
+    if data.num_outputs <= 0 || data.outputs.is_null() {
         return K_RESULT_OK;
     }
 
@@ -589,7 +684,33 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
     }
 
     // SAFETY: VST3 guarantees `process()` runs exclusively on the audio thread while active.
-    let synth = unsafe { &mut *plugin.synth.get() };
+    let audio = unsafe { &mut *plugin.audio.get() };
+    plugin
+        .bridge
+        .try_sync_audio(&mut audio.synced_revision, &mut audio.engine);
+    let engine = &mut audio.engine;
+
+    // Drain any interactive note/pad triggers queued by the native plugin UI.
+    while let Some(ev) = plugin.bridge.pop_note_event() {
+        match ev {
+            UiNoteEvent::NoteOn { pitch, velocity } => {
+                engine.note_on(0, pitch, velocity, 0.0, -1);
+            }
+            UiNoteEvent::NoteOff { pitch } => {
+                engine.note_off(0, pitch, -1);
+            }
+            UiNoteEvent::PadOn { pad_idx, velocity } => {
+                engine.trigger_pad_direct(pad_idx, velocity);
+            }
+            UiNoteEvent::PadOff { pad_idx } => {
+                engine.release_pad_direct(pad_idx);
+            }
+            UiNoteEvent::AllNotesOff => {
+                engine.reset();
+            }
+        }
+    }
+
     let gain = plugin.gain();
 
     let event_list = if plugin.event_bus_active.load(Ordering::Relaxed) {
@@ -624,7 +745,7 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
         for i in 0..data.num_samples {
             while has_next_event && next_event.sample_offset <= i {
                 // SAFETY: `next_event` was populated by the host with a matching `event_type`.
-                unsafe { dispatch_event(synth, &next_event) };
+                unsafe { dispatch_event(engine, &next_event) };
                 // SAFETY: `event_list` remains valid for the duration of `process()`.
                 has_next_event = unsafe {
                     fetch_event(
@@ -636,22 +757,32 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
                 };
             }
 
-            let sample = if output_active {
-                synth.next_sample(gain) as f32
+            let (sl, sr) = if output_active {
+                let (l, r) = engine.next_frame(gain);
+                (l as f32, r as f32)
             } else {
-                0.0
+                (0.0, 0.0)
             };
-            if sample != 0.0 {
+            if sl != 0.0 || sr != 0.0 {
                 any_nonzero = true;
             }
             if !ch_ptrs.is_null() {
                 let sample_idx = usize::try_from(i).unwrap_or(0);
                 for ch in 0..num_channels {
+                    let val = if ch == 0 {
+                        if num_channels == 1 {
+                            0.5 * (sl + sr)
+                        } else {
+                            sl
+                        }
+                    } else {
+                        sr
+                    };
                     // SAFETY: `ch < num_channels` and `sample_idx < num_samples` within host buffers.
                     unsafe {
                         let buf = *ch_ptrs.add(ch);
                         if !buf.is_null() {
-                            *buf.add(sample_idx) = sample;
+                            *buf.add(sample_idx) = val;
                         }
                     }
                 }
@@ -663,7 +794,7 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
         for i in 0..data.num_samples {
             while has_next_event && next_event.sample_offset <= i {
                 // SAFETY: `next_event` was populated by the host with a matching `event_type`.
-                unsafe { dispatch_event(synth, &next_event) };
+                unsafe { dispatch_event(engine, &next_event) };
                 // SAFETY: `event_list` remains valid for the duration of `process()`.
                 has_next_event = unsafe {
                     fetch_event(
@@ -675,22 +806,31 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
                 };
             }
 
-            let sample = if output_active {
-                synth.next_sample(gain)
+            let (sl, sr) = if output_active {
+                engine.next_frame(gain)
             } else {
-                0.0
+                (0.0, 0.0)
             };
-            if sample != 0.0 {
+            if sl != 0.0 || sr != 0.0 {
                 any_nonzero = true;
             }
             if !ch_ptrs.is_null() {
                 let sample_idx = usize::try_from(i).unwrap_or(0);
                 for ch in 0..num_channels {
+                    let val = if ch == 0 {
+                        if num_channels == 1 {
+                            0.5 * (sl + sr)
+                        } else {
+                            sl
+                        }
+                    } else {
+                        sr
+                    };
                     // SAFETY: `ch < num_channels` and `sample_idx < num_samples` within host buffers.
                     unsafe {
                         let buf = *ch_ptrs.add(ch);
                         if !buf.is_null() {
-                            *buf.add(sample_idx) = sample;
+                            *buf.add(sample_idx) = val;
                         }
                     }
                 }
@@ -698,10 +838,9 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
         }
     }
 
-    // Drain any events stamped at or beyond the block end.
     while has_next_event {
         // SAFETY: `next_event` was populated by the host with a matching `event_type`.
-        unsafe { dispatch_event(synth, &next_event) };
+        unsafe { dispatch_event(engine, &next_event) };
         // SAFETY: `event_list` remains valid for the duration of `process()`.
         has_next_event = unsafe {
             fetch_event(
@@ -722,8 +861,133 @@ unsafe extern "system" fn proc_process(this: *mut c_void, data_ptr: *mut Process
     K_RESULT_OK
 }
 
+unsafe fn capture_sidechain_input(plugin: &SamplerPlugin, data: &ProcessData, sample_count: usize) {
+    let bus_count = usize::try_from(data.num_inputs).unwrap_or(0).min(2);
+    let mut total_ch: i32 = 0;
+    let mut combined_sil: u64 = 0;
+    let mut buses: [Option<&AudioBusBuffers>; 2] = [None, None];
+    let mut valid_buses = 0usize;
+
+    for bus_idx in 0..bus_count {
+        // SAFETY: `bus_idx < data.num_inputs` and `data.inputs` is non-null per host contract.
+        let candidate = unsafe { &*data.inputs.add(bus_idx) };
+        if candidate.num_channels > 0 {
+            total_ch = total_ch.saturating_add(candidate.num_channels);
+            combined_sil |= (candidate.silence_flags & 0xF) << (bus_idx * 4);
+            buses[valid_buses] = Some(candidate);
+            valid_buses += 1;
+        }
+    }
+
+    plugin
+        .bridge
+        .update_input_diag(data.num_inputs, total_ch, combined_sil);
+    if valid_buses == 0 {
+        plugin.bridge.update_input_peak(0.0);
+        return;
+    }
+
+    let recording = plugin.bridge.is_recording();
+    let mut peak = 0.0_f32;
+
+    if data.symbolic_sample_size == K_SAMPLE_32 {
+        let mut pairs: [(*const f32, *const f32); 2] = [(ptr::null(), ptr::null()); 2];
+        let mut pair_count = 0usize;
+        for bus in buses.iter().take(valid_buses).flatten() {
+            let Ok(in_ch) = usize::try_from(bus.num_channels) else {
+                continue;
+            };
+            // SAFETY: `symbolic_sample_size == K_SAMPLE_32` selects `buffers32`.
+            let ch_ptrs = unsafe { bus.channel_buffers.buffers32 };
+            if ch_ptrs.is_null() || in_ch == 0 {
+                continue;
+            }
+            // SAFETY: `in_ch >= 1` guarantees channel 0 pointer is readable.
+            let ptr_l = unsafe { *ch_ptrs };
+            if ptr_l.is_null() {
+                continue;
+            }
+            let ptr_r = if in_ch >= 2 {
+                // SAFETY: `in_ch >= 2` guarantees channel 1 pointer is readable.
+                let r = unsafe { *ch_ptrs.add(1) };
+                if r.is_null() { ptr_l } else { r }
+            } else {
+                ptr_l
+            };
+            pairs[pair_count] = (ptr_l, ptr_r);
+            pair_count += 1;
+        }
+        if pair_count == 0 {
+            plugin.bridge.update_input_peak(0.0);
+            return;
+        }
+        for i in 0..sample_count {
+            let mut sl = 0.0_f32;
+            let mut sr = 0.0_f32;
+            for &(ptr_l, ptr_r) in pairs.iter().take(pair_count) {
+                // SAFETY: `ptr_l`/`ptr_r` are non-null and valid for `sample_count` samples.
+                unsafe {
+                    sl += *ptr_l.add(i);
+                    sr += *ptr_r.add(i);
+                }
+            }
+            peak = peak.max(sl.abs()).max(sr.abs());
+            if recording {
+                plugin.bridge.push_capture_frame(sl, sr);
+            }
+        }
+    } else if data.symbolic_sample_size == K_SAMPLE_64 {
+        let mut pairs: [(*const f64, *const f64); 2] = [(ptr::null(), ptr::null()); 2];
+        let mut pair_count = 0usize;
+        for bus in buses.iter().take(valid_buses).flatten() {
+            let Ok(in_ch) = usize::try_from(bus.num_channels) else {
+                continue;
+            };
+            // SAFETY: `symbolic_sample_size == K_SAMPLE_64` selects `buffers64`.
+            let ch_ptrs = unsafe { bus.channel_buffers.buffers64 };
+            if ch_ptrs.is_null() || in_ch == 0 {
+                continue;
+            }
+            // SAFETY: `in_ch >= 1` guarantees channel 0 pointer is readable.
+            let ptr_l = unsafe { *ch_ptrs };
+            if ptr_l.is_null() {
+                continue;
+            }
+            let ptr_r = if in_ch >= 2 {
+                // SAFETY: `in_ch >= 2` guarantees channel 1 pointer is readable.
+                let r = unsafe { *ch_ptrs.add(1) };
+                if r.is_null() { ptr_l } else { r }
+            } else {
+                ptr_l
+            };
+            pairs[pair_count] = (ptr_l, ptr_r);
+            pair_count += 1;
+        }
+        if pair_count == 0 {
+            plugin.bridge.update_input_peak(0.0);
+            return;
+        }
+        for i in 0..sample_count {
+            let mut sl = 0.0_f32;
+            let mut sr = 0.0_f32;
+            for &(ptr_l, ptr_r) in pairs.iter().take(pair_count) {
+                // SAFETY: `ptr_l`/`ptr_r` are non-null and valid for `sample_count` samples.
+                let (l64, r64) = unsafe { (*ptr_l.add(i), *ptr_r.add(i)) };
+                sl += l64 as f32;
+                sr += r64 as f32;
+            }
+            peak = peak.max(sl.abs()).max(sr.abs());
+            if recording {
+                plugin.bridge.push_capture_frame(sl, sr);
+            }
+        }
+    }
+
+    plugin.bridge.update_input_peak(peak);
+}
+
 unsafe fn apply_parameter_changes(
-    plugin: &SineSynthPlugin,
+    plugin: &SamplerPlugin,
     param_changes: *mut crate::vst3::IParameterChanges,
 ) {
     // SAFETY: Caller guarantees `param_changes` is a non-null host `IParameterChanges`.
@@ -772,17 +1036,17 @@ unsafe fn fetch_event(
     unsafe { ((*(*event_list).vtable).get_event)(event_list, idx, out) == K_RESULT_OK }
 }
 
-unsafe fn dispatch_event(synth: &mut SineSynth, event: &Event) {
+unsafe fn dispatch_event(engine: &mut SamplerEngine, event: &Event) {
     match event.event_type {
         K_EVENT_NOTE_ON => {
             // SAFETY: `event_type == K_EVENT_NOTE_ON` selects `data.note_on`.
             let n = unsafe { event.data.note_on };
-            synth.note_on(n.channel, n.pitch, n.velocity, n.tuning, n.note_id);
+            engine.note_on(n.channel, n.pitch, n.velocity, n.tuning, n.note_id);
         }
         K_EVENT_NOTE_OFF => {
             // SAFETY: `event_type == K_EVENT_NOTE_OFF` selects `data.note_off`.
             let n = unsafe { event.data.note_off };
-            synth.note_off(n.channel, n.pitch, n.note_id);
+            engine.note_off(n.channel, n.pitch, n.note_id);
         }
         _ => {}
     }
@@ -842,8 +1106,8 @@ unsafe extern "system" fn ctrl_get_parameter_info(
     // SAFETY: `info` was checked non-null and points to writable host memory.
     let out = unsafe { &mut *info };
     out.id = PARAM_GAIN_ID;
-    copy_utf16(&mut out.title, "Gain");
-    copy_utf16(&mut out.short_title, "Gain");
+    copy_utf16(&mut out.title, "Master Gain");
+    copy_utf16(&mut out.short_title, "Master");
     copy_utf16(&mut out.units, "%");
     out.step_count = 0;
     out.default_normalized_value = DEFAULT_GAIN;
@@ -854,7 +1118,6 @@ unsafe extern "system" fn ctrl_get_parameter_info(
 
 fn format_percent_utf16(value_normalized: ParamValue, dst: &mut String128) {
     dst.fill(0);
-    // Clamped to 0..=100, so the integer cast is exact and bounded.
     let pct = (value_normalized.clamp(0.0, 1.0) * 100.0).round() as u32;
     let mut digits = [0u16; 3];
     let mut count = 0;
@@ -976,9 +1239,18 @@ unsafe extern "system" fn ctrl_set_component_handler(
     K_RESULT_OK
 }
 
-unsafe extern "system" fn ctrl_create_view(_this: *mut c_void, _name: *const u8) -> *mut c_void {
-    // Headless for this sine-wave proof of concept. DAW displays generic parameter controls.
-    ptr::null_mut()
+unsafe extern "system" fn ctrl_create_view(this: *mut c_void, name: *const u8) -> *mut c_void {
+    if name.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: Host passes a null-terminated view type string (typically `"editor"`).
+    let requested = unsafe { CStr::from_ptr(name.cast()) };
+    if requested.to_bytes() != b"editor" {
+        return ptr::null_mut();
+    }
+    // SAFETY: `this` is a live `IEditController` pointer.
+    let plugin = unsafe { &*from_controller(this) };
+    SamplerView::create(Arc::clone(&plugin.bridge))
 }
 
 // --- IProcessContextRequirements ---
@@ -1156,7 +1428,7 @@ unsafe extern "system" fn factory_get_class_info(
     }
     // SAFETY: `info` was checked non-null and points to writable host memory.
     let out = unsafe { &mut *info };
-    out.cid = SINE_SYNTH_CID;
+    out.cid = SAMPLER_CID;
     out.cardinality = K_MANY_INSTANCES;
     copy_ascii(&mut out.category, CATEGORY_AUDIO_MODULE);
     copy_ascii(&mut out.name, PLUGIN_NAME);
@@ -1173,12 +1445,12 @@ unsafe extern "system" fn factory_get_class_info2(
     }
     // SAFETY: `info` was checked non-null and points to writable host memory.
     let out = unsafe { &mut *info };
-    out.cid = SINE_SYNTH_CID;
+    out.cid = SAMPLER_CID;
     out.cardinality = K_MANY_INSTANCES;
     copy_ascii(&mut out.category, CATEGORY_AUDIO_MODULE);
     copy_ascii(&mut out.name, PLUGIN_NAME);
     out.class_flags = K_SIMPLE_MODE_SUPPORTED;
-    copy_ascii(&mut out.sub_categories, SUBCATEGORY_INSTRUMENT);
+    copy_ascii(&mut out.sub_categories, SUBCATEGORY_SAMPLER);
     copy_ascii(&mut out.vendor, VENDOR);
     copy_ascii(&mut out.version, PLUGIN_VERSION);
     copy_ascii(&mut out.sdk_version, SDK_VERSION);
@@ -1195,12 +1467,12 @@ unsafe extern "system" fn factory_get_class_info_unicode(
     }
     // SAFETY: `info` was checked non-null and points to writable host memory.
     let out = unsafe { &mut *info };
-    out.cid = SINE_SYNTH_CID;
+    out.cid = SAMPLER_CID;
     out.cardinality = K_MANY_INSTANCES;
     copy_ascii(&mut out.category, CATEGORY_AUDIO_MODULE);
     copy_utf16(&mut out.name, PLUGIN_NAME);
     out.class_flags = K_SIMPLE_MODE_SUPPORTED;
-    copy_ascii(&mut out.sub_categories, SUBCATEGORY_INSTRUMENT);
+    copy_ascii(&mut out.sub_categories, SUBCATEGORY_SAMPLER);
     copy_utf16(&mut out.vendor, VENDOR);
     copy_utf16(&mut out.version, PLUGIN_VERSION);
     copy_utf16(&mut out.sdk_version, SDK_VERSION);
@@ -1220,11 +1492,11 @@ unsafe extern "system" fn factory_create_instance(
     unsafe { *obj = ptr::null_mut() };
 
     // SAFETY: `cid` was checked non-null and points to a 16-byte VST3 TUID per COM contract.
-    if !unsafe { uid_eq(cid, &SINE_SYNTH_CID) } {
+    if !unsafe { uid_eq(cid, &SAMPLER_CID) } {
         return K_NO_INTERFACE;
     }
 
-    let plugin = Box::into_raw(Box::new(SineSynthPlugin::new()));
+    let plugin = Box::into_raw(Box::new(SamplerPlugin::new()));
     // SAFETY: `plugin` is freshly allocated and `iid`/`obj` were checked non-null.
     let res = unsafe { plugin_query_interface(plugin, iid, obj) };
     if res != K_RESULT_OK {
