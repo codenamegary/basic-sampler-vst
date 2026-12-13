@@ -104,9 +104,10 @@ To use it in a Windows DAW, copy `dist/Sampler.vst3` into `C:\Program Files\Comm
 Pull requests and issues are welcome. Keep the spirit of the repo intact:
 
 1. **Zero external dependencies.** Everything stays pure Rust `std` plus raw OS FFI where needed. Do not add crates to `Cargo.toml`.
-2. **Document every `unsafe` block.** `Cargo.toml` denies `undocumented_unsafe_blocks` and `unsafe_op_in_unsafe_fn`. Every `unsafe` block needs a clear `// SAFETY:` comment explaining why the invariants hold.
-3. **Protect the audio thread.** No allocations, no blocking locks, and no syscalls inside `IAudioProcessor::process`. Pass data across `SharedAudioBridge`.
-4. **Verify before opening a PR.** Both commands should pass with zero warnings:
+2. **Use Conventional Commits.** Run `git config core.hooksPath .githooks` to enable the local `commit-msg` hook.
+3. **Document every `unsafe` block.** `Cargo.toml` denies `undocumented_unsafe_blocks` and `unsafe_op_in_unsafe_fn`. Every `unsafe` block needs a clear `// SAFETY:` comment explaining why the invariants hold.
+4. **Protect the audio thread.** No allocations, no blocking locks, and no syscalls inside `IAudioProcessor::process`. Pass data across `SharedAudioBridge`.
+5. **Verify before opening a PR.** Both commands should pass with zero warnings:
 
 ```bash
 cargo test

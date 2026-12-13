@@ -15,6 +15,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  conventional-commits:
+    name: Conventional Commits
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate PR title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          printf '%s\n' "$PR_TITLE" > "$tmp"
+          ./.githooks/commit-msg "$tmp"
+
+      - name: Validate commit messages
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            commits="$(git rev-list "${PR_BASE}..${PR_HEAD}")"
+          elif [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ] || [ -z "$PUSH_BEFORE" ]; then
+            commits="$PUSH_AFTER"
+          else
+            commits="$(git rev-list "${PUSH_BEFORE}..${PUSH_AFTER}")"
+          fi
+
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          failed=0
+          for sha in $commits; do
+            git log -n 1 --format=%s "$sha" > "$tmp"
+            if ! ./.githooks/commit-msg "$tmp"; then
+              echo "Failed commit: $sha" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   test:
     name: Test and lint
     runs-on: ubuntu-latest
