@@ -1,10 +1,10 @@
 //! Platform-independent sampler UI state, hit testing, software rendering, and view surface.
 
 #![cfg_attr(
-    not(any(target_os = "windows", test)),
+    not(any(target_os = "windows", target_os = "linux", test)),
     expect(
         dead_code,
-        reason = "only instantiated by native window backends (win32; x11/macos pending)"
+        reason = "only instantiated by native window backends (win32/x11; macos pending)"
     )
 )]
 
@@ -22,10 +22,10 @@ use crate::draw::Rect;
 use crate::sampler::{NUM_PADS, PadConfig, PadState};
 
 #[cfg_attr(
-    not(any(target_os = "windows", test)),
+    not(any(target_os = "windows", target_os = "linux", test)),
     expect(
         unused_imports,
-        reason = "re-exported for native window backends (win32; x11/macos pending)"
+        reason = "re-exported for native window backends (win32/x11; macos pending)"
     )
 )]
 pub(crate) use surface::ViewSurface;

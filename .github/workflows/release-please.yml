@@ -67,3 +67,39 @@ jobs:
             "${ASSET_ZIP}" \
             "${ASSET_ZIP}.sha256" \
             --clobber
+
+  publish-linux:
+    name: Publish Linux VST3
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG_NAME }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build Linux VST3 bundle
+        run: ./build-linux.sh
+
+      - name: Package release archive
+        run: |
+          ASSET_TARBALL="Sampler-${TAG_NAME}-linux-x86_64.tar.gz"
+          tar -czf "${ASSET_TARBALL}" -C dist Sampler.vst3
+          sha256sum "${ASSET_TARBALL}" > "${ASSET_TARBALL}.sha256"
+          echo "ASSET_TARBALL=${ASSET_TARBALL}" >> "${GITHUB_ENV}"
+
+      - name: Upload Linux VST3 to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${TAG_NAME}" \
+            "${ASSET_TARBALL}" \
+            "${ASSET_TARBALL}.sha256" \
+            --clobber

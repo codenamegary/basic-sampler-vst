@@ -4,9 +4,9 @@ An 8-pad polyphonic VST3 layered sampler built in pure Rust with zero dependenci
 
 Look at `Cargo.toml`. The `[dependencies]` table is empty.
 
-No JUCE. No Steinberg VST3 C++ SDK. No `nih-plug`. No GUI toolkit. No tracing or logging framework. No `windows-sys`. Not even a WAV crate. Every COM vtable, RIFF/WAVE parser, 2D software renderer, 5x7 bitmap font, and Win32 FFI binding lives right here in `src/`.
+No JUCE. No Steinberg VST3 C++ SDK. No `nih-plug`. No GUI toolkit. No tracing or logging framework. No `windows-sys`. No `x11rb`. Not even a WAV crate. Every COM vtable, RIFF/WAVE parser, 2D software renderer, 5x7 bitmap font, Win32 binding, and X11 binding lives right here in `src/`.
 
-The release Windows `.vst3` binary weighs under 1 MB, links only standard Windows DLLs, and compiles from scratch in under a second.
+The release `.vst3` binary weighs under 1 MB on both Windows and Linux, links only standard OS libraries, and compiles from scratch in under a second.
 
 ## Why zero dependencies?
 
@@ -26,7 +26,8 @@ This repo takes the opposite bet. Talk directly to the VST3 COM ABI. Draw pixels
 ## Platform support
 
 - **Windows (`x86_64`)**: Full VST3 instrument and native Win32 child window GUI.
-- **Linux and macOS**: Core DSP, WAV decoder, software UI, and VST3 entry points (`ModuleEntry`, `bundleEntry`) compile and pass tests. Native window backends (`X11EmbedWindowID` + `IRunLoop` on Linux, `NSView` on macOS) currently use a stub in `src/platform/stub.rs`.
+- **Linux (`x86_64`)**: Full VST3 instrument and native X11 child window GUI (`X11EmbedWindowID`, VST3 `IRunLoop`, XDND drag-and-drop, and `zenity`/`kdialog` file picker). Loads `libX11.so.6` at runtime so builds need no `-dev` packages.
+- **macOS**: Core DSP, WAV decoder, software UI, and VST3 entry points (`bundleEntry`, `bundleExit`) compile and pass tests. The native `NSView` window backend currently uses a stub in `src/platform/stub.rs`.
 
 ## Building and testing
 
@@ -37,6 +38,18 @@ Run the unit and VST3 host lifecycle test suite:
 ```bash
 cargo test
 ```
+
+### Build the Linux VST3 bundle
+
+Run the Linux build script:
+
+```bash
+./build-linux.sh
+```
+
+This builds the release shared library, packages it into `dist/Sampler.vst3/Contents/x86_64-linux/Sampler.so`, and prints the exported VST3 symbols and library dependencies.
+
+To use it in a Linux DAW, copy `dist/Sampler.vst3` into `~/.vst3/`.
 
 ### Build the Windows VST3 bundle (from Linux / WSL2)
 
@@ -64,7 +77,8 @@ To use it in a Windows DAW, copy `dist/Sampler.vst3` into `C:\Program Files\Comm
 │   └── config.toml          # MinGW linker config for x86_64-pc-windows-gnu
 ├── Cargo.toml               # Empty [dependencies] and strict clippy/unsafe lints
 ├── LICENSE                  # MIT license
-├── build-win.sh             # Cross-compiles and bundles dist/Sampler.vst3
+├── build-linux.sh           # Builds and bundles Linux dist/Sampler.vst3
+├── build-win.sh             # Cross-compiles and bundles Windows dist/Sampler.vst3
 └── src/
     ├── lib.rs               # VST3 module entry points (GetPluginFactory, InitDll, etc.)
     ├── bridge.rs            # Lock-free note/capture ring buffers and thread-safe state sync
@@ -93,10 +107,15 @@ To use it in a Windows DAW, copy `dist/Sampler.vst3` into `C:\Program Files\Comm
     │   └── tests.rs         # End-to-end VST3 COM lifecycle and MIDI audio tests
     └── platform/
         ├── mod.rs           # Compile-time OS window backend selection
-        ├── stub.rs          # Placeholder backend for Linux and macOS
-        └── win32/
-            ├── mod.rs       # Win32 child window host, timers, file dialog, drag-and-drop
-            └── ffi.rs       # Raw 64-bit Win32 structs, constants, and FFI declarations
+        ├── stub.rs          # Placeholder backend for macOS
+        ├── win32/
+        │   ├── mod.rs       # Win32 child window host, timers, file dialog, drag-and-drop
+        │   └── ffi.rs       # Raw 64-bit Win32 structs, constants, and FFI declarations
+        └── x11/
+            ├── mod.rs       # X11 child window host, XDND drag-and-drop, file picker
+            ├── ffi.rs       # Raw 64-bit Xlib structs, layout guards, and dlopen loader
+            ├── protocol.rs  # Visual pixel packing, XDND URI decoding, dialog output parsing
+            └── runloop.rs   # VST3 Linux IRunLoop event-fd and timer COM handlers
 ```
 
 ## Contributing

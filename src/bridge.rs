@@ -1,10 +1,10 @@
 //! Lock-free bridge shared between the audio processor, VST3 state stream, and UI.
 
 #![cfg_attr(
-    not(any(target_os = "windows", test)),
+    not(any(target_os = "windows", target_os = "linux", test)),
     expect(
         dead_code,
-        reason = "UI-side methods are called by native window backends (win32; x11/macos pending)"
+        reason = "UI-side methods are called by native window backends (win32/x11; macos pending)"
     )
 )]
 
