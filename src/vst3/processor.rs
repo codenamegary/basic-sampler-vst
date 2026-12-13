@@ -101,16 +101,16 @@ pub(super) unsafe extern "system" fn proc_set_bus_arrangements(
     if (0..=2).contains(&num_ins) {
         if !inputs.is_null() {
             let count = usize::try_from(num_ins).unwrap_or(0);
-            for i in 0..count {
+            for (i, slot) in plugin.input_arrangements.iter().enumerate().take(count) {
                 // SAFETY: `i < num_ins` and `inputs` is non-null per host contract.
                 let req_in = unsafe { *inputs.add(i) };
                 let in_ch = req_in.count_ones();
                 if in_ch == 1 || in_ch == 2 {
-                    plugin.input_arrangements[i].store(req_in, Ordering::Relaxed);
+                    slot.store(req_in, Ordering::Relaxed);
                 } else if in_ch == 0 {
-                    plugin.input_arrangements[i].store(K_ARR_STEREO, Ordering::Relaxed);
+                    slot.store(K_ARR_STEREO, Ordering::Relaxed);
                 } else {
-                    plugin.input_arrangements[i].store(K_ARR_STEREO, Ordering::Relaxed);
+                    slot.store(K_ARR_STEREO, Ordering::Relaxed);
                     accepted = false;
                 }
             }
