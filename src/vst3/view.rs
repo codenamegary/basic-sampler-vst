@@ -1,4 +1,4 @@
-//! VST3 `IPlugView` COM implementation attaching the native Win32 child window.
+//! OS-agnostic VST3 `IPlugView` COM wrapper delegating to `crate::platform::NativeWindow`.
 
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, c_void};
@@ -6,25 +6,23 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::ui::{SharedAudioBridge, VIEW_HEIGHT, VIEW_WIDTH};
-use crate::vst3::{
+use super::abi::{
     FUnknownVTable, IID_FUNKNOWN, IID_IPLUG_VIEW, IPlugViewVTable, K_INVALID_ARGUMENT,
     K_NO_INTERFACE, K_RESULT_FALSE, K_RESULT_OK, K_RESULT_TRUE, TBool, TResult, ViewRect, uid_eq,
 };
-
-#[cfg(target_os = "windows")]
-use crate::win32::NativeWindow;
+use crate::bridge::SharedAudioBridge;
+use crate::platform::{NativeWindow, is_platform_type_supported};
+use crate::ui::{VIEW_HEIGHT, VIEW_WIDTH};
 
 struct ViewInner {
     width: i32,
     height: i32,
     frame: *mut c_void,
-    #[cfg(target_os = "windows")]
     window: Option<NativeWindow>,
 }
 
 #[repr(C)]
-pub(crate) struct SamplerView {
+pub(super) struct SamplerView {
     vtable: *const IPlugViewVTable,
     ref_count: AtomicU32,
     bridge: Arc<SharedAudioBridge>,
@@ -37,7 +35,7 @@ unsafe impl Send for SamplerView {}
 unsafe impl Sync for SamplerView {}
 
 impl SamplerView {
-    pub(crate) fn create(bridge: Arc<SharedAudioBridge>) -> *mut c_void {
+    pub(super) fn create(bridge: Arc<SharedAudioBridge>) -> *mut c_void {
         let view = Box::new(Self {
             vtable: &PLUG_VIEW_VTABLE,
             ref_count: AtomicU32::new(1),
@@ -46,7 +44,6 @@ impl SamplerView {
                 width: VIEW_WIDTH,
                 height: VIEW_HEIGHT,
                 frame: ptr::null_mut(),
-                #[cfg(target_os = "windows")]
                 window: None,
             }),
         });
@@ -57,6 +54,16 @@ impl SamplerView {
 #[inline]
 fn from_view(this: *mut c_void) -> *mut SamplerView {
     this.cast::<SamplerView>()
+}
+
+fn is_supported_platform(platform_type: *const u8) -> bool {
+    if platform_type.is_null() {
+        return false;
+    }
+    // SAFETY: Host passes a null-terminated ASCII platform identifier string
+    // (e.g. `"HWND"`, `"X11EmbedWindowID"`, `"NSView"`).
+    let cstr = unsafe { CStr::from_ptr(platform_type.cast()) };
+    is_platform_type_supported(cstr.to_bytes())
 }
 
 unsafe extern "system" fn view_query_interface(
@@ -102,20 +109,11 @@ unsafe extern "system" fn view_release(this: *mut c_void) -> u32 {
     }
 }
 
-fn is_hwnd_type(platform_type: *const u8) -> bool {
-    if platform_type.is_null() {
-        return false;
-    }
-    // SAFETY: Host passes a null-terminated ASCII platform identifier string (e.g. `"HWND"`).
-    let cstr = unsafe { CStr::from_ptr(platform_type.cast()) };
-    cstr.to_bytes() == b"HWND"
-}
-
 unsafe extern "system" fn view_is_platform_type_supported(
     _this: *mut c_void,
     platform_type: *const u8,
 ) -> TResult {
-    if cfg!(target_os = "windows") && is_hwnd_type(platform_type) {
+    if is_supported_platform(platform_type) {
         K_RESULT_TRUE
     } else {
         K_RESULT_FALSE
@@ -127,45 +125,36 @@ unsafe extern "system" fn view_attached(
     parent: *mut c_void,
     platform_type: *const u8,
 ) -> TResult {
-    if parent.is_null() || !is_hwnd_type(platform_type) {
+    if parent.is_null() || !is_supported_platform(platform_type) {
         return K_INVALID_ARGUMENT;
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        // SAFETY: `this` is a live `SamplerView` called on the UI thread.
-        let view = unsafe { &*from_view(this) };
-        // SAFETY: `inner` is UI-thread-only per VST3 `IPlugView` contract.
-        let inner = unsafe { &mut *view.inner.get() };
-        inner.window =
-            NativeWindow::create(parent, inner.width, inner.height, Arc::clone(&view.bridge));
-        if inner.window.is_some() {
-            K_RESULT_OK
-        } else {
-            K_RESULT_FALSE
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = this;
+    // SAFETY: `this` is a live `SamplerView` called on the UI thread.
+    let view = unsafe { &*from_view(this) };
+    // SAFETY: `inner` is UI-thread-only per VST3 `IPlugView` contract.
+    let inner = unsafe { &mut *view.inner.get() };
+    inner.window = NativeWindow::create(
+        parent,
+        inner.frame,
+        inner.width,
+        inner.height,
+        Arc::clone(&view.bridge),
+    );
+    if inner.window.is_some() {
+        K_RESULT_OK
+    } else {
         K_RESULT_FALSE
     }
 }
 
 unsafe extern "system" fn view_removed(this: *mut c_void) -> TResult {
-    #[cfg(target_os = "windows")]
-    {
-        // SAFETY: `this` is a live `SamplerView` called on the UI thread.
-        let view = unsafe { &*from_view(this) };
-        // SAFETY: `inner` is UI-thread-only per VST3 `IPlugView` contract.
-        let inner = unsafe { &mut *view.inner.get() };
-        if let Some(mut win) = inner.window.take() {
-            win.destroy();
-        }
+    // SAFETY: `this` is a live `SamplerView` called on the UI thread.
+    let view = unsafe { &*from_view(this) };
+    // SAFETY: `inner` is UI-thread-only per VST3 `IPlugView` contract.
+    let inner = unsafe { &mut *view.inner.get() };
+    if let Some(mut win) = inner.window.take() {
+        win.destroy();
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = this;
     K_RESULT_OK
 }
 
@@ -224,7 +213,6 @@ unsafe extern "system" fn view_on_size(this: *mut c_void, new_size: *mut ViewRec
     let inner = unsafe { &mut *(*from_view(this)).inner.get() };
     inner.width = w;
     inner.height = h;
-    #[cfg(target_os = "windows")]
     if let Some(ref mut win) = inner.window {
         win.resize(w, h);
     }

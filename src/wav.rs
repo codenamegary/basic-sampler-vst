@@ -5,7 +5,6 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
-#[cfg(any(target_os = "windows", test))]
 pub(crate) const WAVEFORM_BINS: usize = 512;
 
 const FORMAT_PCM: u16 = 1;
@@ -56,7 +55,13 @@ pub(crate) struct SampleBuffer {
     pub(crate) sample_rate: u32,
     pub(crate) left: Box<[f32]>,
     pub(crate) right: Box<[f32]>,
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg_attr(
+        not(any(target_os = "windows", test)),
+        expect(
+            dead_code,
+            reason = "read by waveform renderer in native window backends"
+        )
+    )]
     pub(crate) peaks: Box<[(f32, f32)]>,
 }
 
@@ -66,13 +71,11 @@ impl SampleBuffer {
         let len = left.len().min(right.len());
         let left_box = left[..len].to_vec().into_boxed_slice();
         let right_box = right[..len].to_vec().into_boxed_slice();
-        #[cfg(any(target_os = "windows", test))]
         let peaks = compute_peaks(&left_box, &right_box);
         Self {
             sample_rate: sample_rate.max(1),
             left: left_box,
             right: right_box,
-            #[cfg(any(target_os = "windows", test))]
             peaks,
         }
     }
@@ -81,9 +84,13 @@ impl SampleBuffer {
     pub(crate) fn len(&self) -> usize {
         self.left.len()
     }
+
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn compute_peaks(left: &[f32], right: &[f32]) -> Box<[(f32, f32)]> {
     if left.is_empty() {
         return vec![(0.0, 0.0); WAVEFORM_BINS].into_boxed_slice();

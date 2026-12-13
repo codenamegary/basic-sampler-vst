@@ -1,0 +1,29 @@
+//! Stub window backend for targets without a native GUI implementation yet.
+
+use std::ffi::c_void;
+use std::sync::Arc;
+
+use crate::bridge::SharedAudioBridge;
+
+pub(crate) struct NativeWindow;
+
+#[must_use]
+pub(crate) fn is_platform_type_supported(_platform_type: &[u8]) -> bool {
+    false
+}
+
+impl NativeWindow {
+    pub(crate) fn create(
+        _parent: *mut c_void,
+        _frame: *mut c_void,
+        _width: i32,
+        _height: i32,
+        _bridge: Arc<SharedAudioBridge>,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn resize(&mut self, _width: i32, _height: i32) {}
+
+    pub(crate) fn destroy(&mut self) {}
+}

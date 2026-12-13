@@ -3,6 +3,14 @@
 //! Pixels are stored as little-endian `0x00RRGGBB` (`[B, G, R, 0]` in memory),
 //! matching a top-down 32-bit Windows `BI_RGB` DIB for direct `StretchDIBits` blits.
 
+#![cfg_attr(
+    not(any(target_os = "windows", test)),
+    expect(
+        dead_code,
+        reason = "only used by native window backends (win32; x11/macos pending)"
+    )
+)]
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rect {
     pub(crate) x: i32,
