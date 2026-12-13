@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/codenamegary/basic-sampler-vst/compare/v0.3.0...v0.3.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **ci:** upload VST3 assets to draft release before publishing ([#3](https://github.com/codenamegary/basic-sampler-vst/issues/3)) ([608d123](https://github.com/codenamegary/basic-sampler-vst/commit/608d123e74e2c0c847be93ae4ff877fe63e33bbe))
+
 ## [0.3.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.2.0...v0.3.0) (2026-12-13)
 
 
