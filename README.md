@@ -4,9 +4,9 @@ An 8-pad polyphonic VST3 layered sampler built in pure Rust with zero dependenci
 
 Look at `Cargo.toml`. The `[dependencies]` table is empty.
 
-No JUCE. No Steinberg VST3 C++ SDK. No `nih-plug`. No GUI toolkit. No tracing or logging framework. No `windows-sys`. No `x11rb`. Not even a WAV crate. Every COM vtable, RIFF/WAVE parser, 2D software renderer, 5x7 bitmap font, Win32 binding, and X11 binding lives right here in `src/`.
+No JUCE. No Steinberg VST3 C++ SDK. No `nih-plug`. No GUI toolkit. No tracing or logging framework. No `windows-sys`. No `x11rb`. No `objc2`. Not even a WAV crate. Every COM vtable, RIFF/WAVE parser, 2D software renderer, 5x7 bitmap font, Win32 binding, X11 binding, and macOS AppKit/CoreGraphics binding lives right here in `src/`.
 
-The release `.vst3` binary weighs under 1 MB on both Windows and Linux, links only standard OS libraries, and compiles from scratch in under a second.
+The release `.vst3` binary weighs under 1 MB per architecture on Windows, Linux, and macOS, links only standard OS libraries, and compiles from scratch in under a second.
 
 ## Why zero dependencies?
 
@@ -27,7 +27,7 @@ This repo takes the opposite bet. Talk directly to the VST3 COM ABI. Draw pixels
 
 - **Windows (`x86_64`)**: Full VST3 instrument and native Win32 child window GUI.
 - **Linux (`x86_64`)**: Full VST3 instrument and native X11 child window GUI (`X11EmbedWindowID`, VST3 `IRunLoop`, XDND drag-and-drop, and `zenity`/`kdialog` file picker). Loads `libX11.so.6` at runtime so builds need no `-dev` packages.
-- **macOS**: Core DSP, WAV decoder, software UI, and VST3 entry points (`bundleEntry`, `bundleExit`) compile and pass tests. The native `NSView` window backend currently uses a stub in `src/platform/stub.rs`.
+- **macOS (`arm64` + `x86_64` universal)**: Full VST3 instrument and native `NSView` child view GUI (CoreGraphics blitting, `NSTimer`, `NSOpenPanel` WAV picker, and `NSPasteboardTypeFileURL` drag-and-drop). Ad-hoc signed universal bundle.
 
 ## Building and testing
 
@@ -69,6 +69,22 @@ This adds the `x86_64-pc-windows-gnu` target if needed, compiles the release DLL
 
 To use it in a Windows DAW, copy `dist/Sampler.vst3` into `C:\Program Files\Common Files\VST3\`.
 
+### Build the macOS VST3 bundle (universal `arm64` + `x86_64`)
+
+Run the macOS build script on macOS:
+
+```bash
+./build-macos.sh
+```
+
+This builds `aarch64-apple-darwin` and `x86_64-apple-darwin`, joins them with `lipo` into `dist/Sampler.vst3/Contents/MacOS/Sampler`, writes `Info.plist` and `PkgInfo`, and ad-hoc signs the bundle.
+
+To use it in a macOS DAW, copy `dist/Sampler.vst3` into `~/Library/Audio/Plug-Ins/VST3/`. For builds downloaded from GitHub Releases, clear Gatekeeper quarantine once:
+
+```bash
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Sampler.vst3
+```
+
 ## Filesystem layout
 
 ```text
@@ -78,6 +94,7 @@ To use it in a Windows DAW, copy `dist/Sampler.vst3` into `C:\Program Files\Comm
 ├── Cargo.toml               # Empty [dependencies] and strict clippy/unsafe lints
 ├── LICENSE                  # MIT license
 ├── build-linux.sh           # Builds and bundles Linux dist/Sampler.vst3
+├── build-macos.sh           # Builds universal macOS dist/Sampler.vst3
 ├── build-win.sh             # Cross-compiles and bundles Windows dist/Sampler.vst3
 └── src/
     ├── lib.rs               # VST3 module entry points (GetPluginFactory, InitDll, etc.)
@@ -107,7 +124,11 @@ To use it in a Windows DAW, copy `dist/Sampler.vst3` into `C:\Program Files\Comm
     │   └── tests.rs         # End-to-end VST3 COM lifecycle and MIDI audio tests
     └── platform/
         ├── mod.rs           # Compile-time OS window backend selection
-        ├── stub.rs          # Placeholder backend for macOS
+        ├── stub.rs          # Fallback backend for unsupported targets
+        ├── macos/
+        │   ├── mod.rs       # macOS NSView child view host, timer, file picker, drag-and-drop
+        │   ├── ffi.rs       # Raw 64-bit Objective-C, AppKit, and CoreGraphics FFI bindings
+        │   └── protocol.rs  # Pure modifier, coordinate, bitmap sizing, and file URL helpers
         ├── win32/
         │   ├── mod.rs       # Win32 child window host, timers, file dialog, drag-and-drop
         │   └── ffi.rs       # Raw 64-bit Win32 structs, constants, and FFI declarations

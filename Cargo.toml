@@ -8,6 +8,10 @@ rust-version = "1.95"
 name = "sampler"
 crate-type = ["cdylib", "rlib"]
 
+[[test]]
+name = "macos_window"
+harness = false
+
 [dependencies]
 
 [lints.rust]

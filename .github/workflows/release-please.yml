@@ -10,9 +10,13 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
 jobs:
   release-please:
-    name: Release Please
+    name: Release Please (Create Release)
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -27,6 +31,7 @@ jobs:
           token: ${{ secrets.RELEASE_PAT }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
 
   publish-windows:
     name: Build and Upload Windows VST3
@@ -145,12 +150,70 @@ jobs:
           upload_asset "${ASSET_TARBALL}" "application/gzip"
           upload_asset "${ASSET_TARBALL}.sha256" "text/plain"
 
+  publish-macos:
+    name: Build and Upload macOS VST3
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: macos-latest
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+      RELEASE_SHA: ${{ needs.release-please.outputs.sha || github.sha }}
+      RELEASE_ID: ${{ needs.release-please.outputs.id }}
+      UPLOAD_URL: ${{ needs.release-please.outputs.upload_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build macOS universal VST3 bundle
+        run: ./build-macos.sh
+
+      - name: Package release archive
+        run: |
+          ASSET_ZIP="Sampler-${TAG_NAME}-macos-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/Sampler.vst3 "${ASSET_ZIP}"
+          shasum -a 256 "${ASSET_ZIP}" > "${ASSET_ZIP}.sha256"
+          echo "ASSET_ZIP=${ASSET_ZIP}" >> "${GITHUB_ENV}"
+
+      - name: Upload macOS VST3 to draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          UPLOAD_BASE="${UPLOAD_URL%%\{*}"
+          upload_asset() {
+            local file="$1"
+            local content_type="$2"
+            local existing_id
+            existing_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
+              --jq ".[] | select(.name == \"${file}\") | .id" | head -n 1)"
+            if [ -n "${existing_id}" ]; then
+              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${existing_id}"
+            fi
+            curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "Content-Type: ${content_type}" \
+              --data-binary "@${file}" \
+              "${UPLOAD_BASE}?name=${file}" >/dev/null
+          }
+          upload_asset "${ASSET_ZIP}" "application/zip"
+          upload_asset "${ASSET_ZIP}.sha256" "text/plain"
+
   publish-release:
     name: Publish Immutable Release
     needs:
       - release-please
       - publish-windows
       - publish-linux
+      - publish-macos
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     env:
@@ -167,3 +230,22 @@ jobs:
             "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
             -F draft=false
           echo "Published immutable release ${TAG_NAME} (id ${RELEASE_ID})"
+
+  release-please-pr:
+    name: Release Please (Update PR)
+    needs:
+      - release-please
+      - publish-release
+    if: >-
+      ${{ always() && !cancelled() &&
+      needs.release-please.result == 'success' &&
+      ((needs.release-please.outputs.release_created == 'true' && needs.publish-release.result == 'success') ||
+       (needs.release-please.outputs.release_created != 'true' && needs.publish-release.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v5
+        with:
+          token: ${{ secrets.RELEASE_PAT }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true

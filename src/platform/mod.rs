@@ -1,4 +1,8 @@
-//! Platform windowing adapters selected at compile time (`win32`, `x11`, future `macos`).
+//! Platform windowing adapters selected at compile time (`win32`, `x11`, `macos`).
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/protocol.rs"]
+mod macos_protocol_tests;
 
 cfg_select! {
     target_os = "windows" => {
@@ -9,8 +13,11 @@ cfg_select! {
         mod x11;
         pub(crate) use x11::{NativeWindow, is_platform_type_supported};
     }
+    target_os = "macos" => {
+        mod macos;
+        pub(crate) use macos::{NativeWindow, is_platform_type_supported};
+    }
     _ => {
-        // macOS (`NSView`) backend plugs in here.
         mod stub;
         pub(crate) use stub::{NativeWindow, is_platform_type_supported};
     }

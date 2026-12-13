@@ -56,7 +56,7 @@ pub(crate) struct SampleBuffer {
     pub(crate) left: Box<[f32]>,
     pub(crate) right: Box<[f32]>,
     #[cfg_attr(
-        not(any(target_os = "windows", target_os = "linux", test)),
+        not(any(target_os = "windows", target_os = "linux", target_os = "macos", test)),
         expect(
             dead_code,
             reason = "read by waveform renderer in native window backends"
