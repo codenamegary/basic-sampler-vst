@@ -121,3 +121,71 @@ jobs:
           nm -D --defined-only "${BIN}" | grep -q " GetPluginFactory$"
           nm -D --defined-only "${BIN}" | grep -q " ModuleEntry$"
           nm -D --defined-only "${BIN}" | grep -q " ModuleExit$"
+
+  build-macos:
+    name: Build macOS VST3
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Run macOS Clippy
+        run: |
+          cargo clippy --target aarch64-apple-darwin --all-targets -- -D warnings
+          cargo clippy --target x86_64-apple-darwin --all-targets -- -D warnings
+
+      - name: Run macOS tests and capture NSView snapshot
+        env:
+          SAMPLER_MACOS_SNAPSHOT_PATH: target/macos-ui-snapshot.png
+        run: |
+          mkdir -p target
+          cargo test
+
+      - name: Upload macOS UI snapshot
+        if: always() && hashFiles('target/macos-ui-snapshot.png') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-ui-snapshot
+          path: target/macos-ui-snapshot.png
+          retention-days: 14
+
+      - name: Build macOS universal VST3 bundle
+        run: ./build-macos.sh
+
+      - name: Verify macOS VST3 bundle, architectures, exports, and CFBundle load
+        run: |
+          BUNDLE="dist/Sampler.vst3"
+          BIN="${BUNDLE}/Contents/MacOS/Sampler"
+          test -f "${BIN}"
+          test -f "${BUNDLE}/Contents/Info.plist"
+          test -f "${BUNDLE}/Contents/PkgInfo"
+          plutil -lint "${BUNDLE}/Contents/Info.plist"
+          lipo -info "${BIN}" | grep -q "arm64"
+          lipo -info "${BIN}" | grep -q "x86_64"
+          for arch in arm64 x86_64; do
+            nm -gU -arch "${arch}" "${BIN}" | grep -q " _GetPluginFactory$"
+            nm -gU -arch "${arch}" "${BIN}" | grep -q " _bundleEntry$"
+            nm -gU -arch "${arch}" "${BIN}" | grep -q " _bundleExit$"
+          done
+          codesign --verify --deep --strict "${BUNDLE}"
+          swift - <<'SWIFT'
+          import Foundation
+
+          let url = URL(fileURLWithPath: "dist/Sampler.vst3")
+          guard let bundle = CFBundleCreate(kCFAllocatorDefault, url as CFURL) else {
+              fatalError("CFBundleCreate failed")
+          }
+          guard CFBundleLoadExecutable(bundle) else {
+              fatalError("CFBundleLoadExecutable failed")
+          }
+          for sym in ["GetPluginFactory", "bundleEntry", "bundleExit"] {
+              guard CFBundleGetFunctionPointerForName(bundle, sym as CFString) != nil else {
+                  fatalError("Missing exported VST3 symbol: \(sym)")
+              }
+          }
+          print("CFBundle load and VST3 symbol resolution passed")
+          SWIFT

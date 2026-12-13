@@ -214,6 +214,17 @@ fn full_vst3_host_lifecycle_and_midi_sampler_output() {
                 K_RESULT_OK,
             );
         }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                (view_vt.is_platform_type_supported)(view_ptr, c"NSView".as_ptr().cast::<u8>()),
+                K_RESULT_OK,
+            );
+            assert_ne!(
+                (view_vt.is_platform_type_supported)(view_ptr, c"HWND".as_ptr().cast::<u8>()),
+                K_RESULT_OK,
+            );
+        }
         assert_eq!((view_vt.base.release)(queried_view), 1);
         assert_eq!((view_vt.base.release)(view_ptr), 0);
 
