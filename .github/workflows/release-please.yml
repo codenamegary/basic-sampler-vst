@@ -10,9 +10,13 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
 jobs:
   release-please:
-    name: Release Please
+    name: Release Please (Create Release)
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -27,6 +31,7 @@ jobs:
           token: ${{ secrets.RELEASE_PAT }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
 
   publish-windows:
     name: Build and Upload Windows VST3
@@ -225,3 +230,22 @@ jobs:
             "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
             -F draft=false
           echo "Published immutable release ${TAG_NAME} (id ${RELEASE_ID})"
+
+  release-please-pr:
+    name: Release Please (Update PR)
+    needs:
+      - release-please
+      - publish-release
+    if: >-
+      ${{ always() && !cancelled() &&
+      needs.release-please.result == 'success' &&
+      ((needs.release-please.outputs.release_created == 'true' && needs.publish-release.result == 'success') ||
+       (needs.release-please.outputs.release_created != 'true' && needs.publish-release.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v5
+        with:
+          token: ${{ secrets.RELEASE_PAT }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
