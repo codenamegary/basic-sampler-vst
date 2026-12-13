@@ -46,10 +46,17 @@ mod macos_test {
         ]
     }
 
-    const SAMPLER_CID: Tuid = inline_uid(0x5341_4D50, 0x4C45_5230, 0x314C_4159, 0x4552_3850);
     const IID_ICOMPONENT: Tuid = inline_uid(0xE831_FF31, 0xF2D5_4301, 0x928E_BBEE, 0x2569_7802);
     const IID_IEDIT_CONTROLLER: Tuid =
         inline_uid(0xDCD7_BBE3, 0x7742_448D, 0xA874_AACC, 0x979C_759E);
+
+    #[repr(C)]
+    struct PClassInfo {
+        cid: Tuid,
+        cardinality: i32,
+        category: [u8; 32],
+        name: [u8; 64],
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -73,7 +80,7 @@ mod macos_test {
         base: FUnknownVTable,
         get_factory_info: *const c_void,
         count_classes: unsafe extern "system" fn(*mut c_void) -> i32,
-        get_class_info: *const c_void,
+        get_class_info: unsafe extern "system" fn(*mut c_void, i32, *mut PClassInfo) -> TResult,
         create_instance: unsafe extern "system" fn(
             *mut c_void,
             *const u8,
@@ -298,11 +305,23 @@ mod macos_test {
             assert!(!factory_ptr.is_null());
             let factory_vt = &*(*(factory_ptr.cast::<*const IPluginFactoryVTable>()));
 
+            let mut class_info = PClassInfo {
+                cid: [0; 16],
+                cardinality: 0,
+                category: [0; 32],
+                name: [0; 64],
+            };
+            assert_eq!((factory_vt.count_classes)(factory_ptr), 1);
+            assert_eq!(
+                (factory_vt.get_class_info)(factory_ptr, 0, &mut class_info),
+                K_RESULT_OK,
+            );
+
             let mut comp_ptr: *mut c_void = ptr::null_mut();
             assert_eq!(
                 (factory_vt.create_instance)(
                     factory_ptr,
-                    SAMPLER_CID.as_ptr(),
+                    class_info.cid.as_ptr(),
                     IID_ICOMPONENT.as_ptr(),
                     &mut comp_ptr,
                 ),
