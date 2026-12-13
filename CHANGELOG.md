@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### Features
+
+* **macos:** add native NSView window backend and universal CI/release builds ([#7](https://github.com/codenamegary/basic-sampler-vst/issues/7)) ([08e0a2e](https://github.com/codenamegary/basic-sampler-vst/commit/08e0a2e256ebf404840fe383686d08930b0f7963))
+
 ## [0.4.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.3.1...v0.4.0) (2026-12-13)
 
 
