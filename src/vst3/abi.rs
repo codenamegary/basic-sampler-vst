@@ -91,6 +91,15 @@ pub(crate) const IID_IPROCESS_CONTEXT_REQUIREMENTS: Tuid =
     inline_uid(0x2A65_4303, 0xEF76_4E3D, 0x95B5_FE83, 0x730E_F6D0);
 pub(crate) const IID_IPLUG_VIEW: Tuid =
     inline_uid(0x5BC3_2507, 0xD060_49EA, 0xA615_1B52, 0x2B75_5B29);
+#[cfg(target_os = "linux")]
+pub(crate) const IID_LINUX_IRUN_LOOP: Tuid =
+    inline_uid(0x18C3_5366, 0x9776_4F1A, 0x9C5B_8385, 0x7A87_1389);
+#[cfg(target_os = "linux")]
+pub(crate) const IID_LINUX_IEVENT_HANDLER: Tuid =
+    inline_uid(0x561E_65C9, 0x13A0_496F, 0x813A_2C35, 0x654D_7983);
+#[cfg(target_os = "linux")]
+pub(crate) const IID_LINUX_ITIMER_HANDLER: Tuid =
+    inline_uid(0x10BD_D94F, 0x4142_4774, 0x821F_AD8F, 0xECA7_2CA9);
 
 // Factory & component constants
 pub(crate) const K_FACTORY_UNICODE: i32 = 1 << 4;
@@ -715,4 +724,44 @@ pub(crate) struct IBStreamVTable {
 #[repr(C)]
 pub(crate) struct IBStream {
     pub(crate) vtable: *const IBStreamVTable,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct LinuxIEventHandlerVTable {
+    pub(crate) base: FUnknownVTable,
+    pub(crate) on_fd_is_set: unsafe extern "system" fn(this: *mut c_void, fd: i32),
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct LinuxITimerHandlerVTable {
+    pub(crate) base: FUnknownVTable,
+    pub(crate) on_timer: unsafe extern "system" fn(this: *mut c_void),
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct LinuxIRunLoopVTable {
+    pub(crate) base: FUnknownVTable,
+    pub(crate) register_event_handler: unsafe extern "system" fn(
+        this: *mut LinuxIRunLoop,
+        handler: *mut c_void,
+        fd: i32,
+    ) -> TResult,
+    pub(crate) unregister_event_handler:
+        unsafe extern "system" fn(this: *mut LinuxIRunLoop, handler: *mut c_void) -> TResult,
+    pub(crate) register_timer: unsafe extern "system" fn(
+        this: *mut LinuxIRunLoop,
+        handler: *mut c_void,
+        milliseconds: u64,
+    ) -> TResult,
+    pub(crate) unregister_timer:
+        unsafe extern "system" fn(this: *mut LinuxIRunLoop, handler: *mut c_void) -> TResult,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct LinuxIRunLoop {
+    pub(crate) vtable: *const LinuxIRunLoopVTable,
 }

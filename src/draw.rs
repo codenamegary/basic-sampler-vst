@@ -4,10 +4,10 @@
 //! matching a top-down 32-bit Windows `BI_RGB` DIB for direct `StretchDIBits` blits.
 
 #![cfg_attr(
-    not(any(target_os = "windows", test)),
+    not(any(target_os = "windows", target_os = "linux", test)),
     expect(
         dead_code,
-        reason = "only used by native window backends (win32; x11/macos pending)"
+        reason = "only used by native window backends (win32/x11; macos pending)"
     )
 )]
 

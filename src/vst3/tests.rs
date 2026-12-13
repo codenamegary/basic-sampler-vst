@@ -200,6 +200,20 @@ fn full_vst3_host_lifecycle_and_midi_sampler_output() {
         assert_eq!((view_vt.get_size)(view_ptr, &mut rect), K_RESULT_OK);
         assert_eq!(rect.right - rect.left, VIEW_WIDTH);
         assert_eq!(rect.bottom - rect.top, VIEW_HEIGHT);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                (view_vt.is_platform_type_supported)(
+                    view_ptr,
+                    c"X11EmbedWindowID".as_ptr().cast::<u8>(),
+                ),
+                K_RESULT_OK,
+            );
+            assert_ne!(
+                (view_vt.is_platform_type_supported)(view_ptr, c"HWND".as_ptr().cast::<u8>()),
+                K_RESULT_OK,
+            );
+        }
         assert_eq!((view_vt.base.release)(queried_view), 1);
         assert_eq!((view_vt.base.release)(view_ptr), 0);
 
@@ -332,4 +346,36 @@ fn full_vst3_host_lifecycle_and_midi_sampler_output() {
     assert!(crate::ModuleExit());
     #[cfg(target_os = "macos")]
     assert!(crate::bundleExit());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_run_loop_iids_match_steinberg_spec() {
+    use super::abi::{IID_LINUX_IEVENT_HANDLER, IID_LINUX_IRUN_LOOP, IID_LINUX_ITIMER_HANDLER};
+
+    // Steinberg VST3 iplugview.h non-COM (big-endian) IID byte order on Linux:
+    // IRunLoop:      18C35366-97764F1A-9C5B8385-7A871389
+    // IEventHandler: 561E65C9-13A0496F-813A2C35-654D7983
+    // ITimerHandler: 10BDD94F-41424774-821FAD8F-ECA72CA9
+    assert_eq!(
+        IID_LINUX_IRUN_LOOP,
+        [
+            0x18, 0xC3, 0x53, 0x66, 0x97, 0x76, 0x4F, 0x1A, 0x9C, 0x5B, 0x83, 0x85, 0x7A, 0x87,
+            0x13, 0x89,
+        ]
+    );
+    assert_eq!(
+        IID_LINUX_IEVENT_HANDLER,
+        [
+            0x56, 0x1E, 0x65, 0xC9, 0x13, 0xA0, 0x49, 0x6F, 0x81, 0x3A, 0x2C, 0x35, 0x65, 0x4D,
+            0x79, 0x83,
+        ]
+    );
+    assert_eq!(
+        IID_LINUX_ITIMER_HANDLER,
+        [
+            0x10, 0xBD, 0xD9, 0x4F, 0x41, 0x42, 0x47, 0x74, 0x82, 0x1F, 0xAD, 0x8F, 0xEC, 0xA7,
+            0x2C, 0xA9,
+        ]
+    );
 }

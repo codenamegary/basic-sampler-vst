@@ -102,3 +102,22 @@ jobs:
 
       - name: Build Windows VST3 bundle
         run: ./build-win.sh
+
+  build-linux:
+    name: Build Linux VST3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Linux VST3 bundle
+        run: ./build-linux.sh
+
+      - name: Verify Linux VST3 bundle and exports
+        run: |
+          BIN="dist/Sampler.vst3/Contents/x86_64-linux/Sampler.so"
+          test -f "${BIN}"
+          nm -D --defined-only "${BIN}" | grep -q " GetPluginFactory$"
+          nm -D --defined-only "${BIN}" | grep -q " ModuleEntry$"
+          nm -D --defined-only "${BIN}" | grep -q " ModuleExit$"
