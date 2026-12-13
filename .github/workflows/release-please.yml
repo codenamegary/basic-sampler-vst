@@ -1,0 +1,69 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          token: ${{ secrets.RELEASE_PAT }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish-windows:
+    name: Publish Windows VST3
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG_NAME }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install MinGW cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build Windows VST3 bundle
+        run: ./build-win.sh
+
+      - name: Package release archive
+        run: |
+          ASSET_ZIP="Sampler-${TAG_NAME}-windows-x86_64.zip"
+          (cd dist && zip -r "../${ASSET_ZIP}" Sampler.vst3)
+          sha256sum "${ASSET_ZIP}" > "${ASSET_ZIP}.sha256"
+          echo "ASSET_ZIP=${ASSET_ZIP}" >> "${GITHUB_ENV}"
+
+      - name: Upload Windows VST3 to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${TAG_NAME}" \
+            "${ASSET_ZIP}" \
+            "${ASSET_ZIP}.sha256" \
+            --clobber
