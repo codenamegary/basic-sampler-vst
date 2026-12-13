@@ -19,6 +19,7 @@
       "package-name": "sampler",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
+      "draft": true,
       "changelog-path": "CHANGELOG.md"
     }
   }
