@@ -1,0 +1,96 @@
+import { Theme } from "../theme.slint";
+import { HardwareButton } from "../components/button.slint";
+
+export component TopBar inherits Rectangle {
+    in property <string> status-text: "";
+    in property <bool> recording: false;
+
+    callback stop-all();
+
+    height: 46px;
+    background: @linear-gradient(180deg, Theme.header-top 0%, Theme.header-bottom 100%);
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        alignment: space-between;
+
+        // Hardware badge & model name
+        HorizontalLayout {
+            spacing: 9px;
+            alignment: start;
+
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                y: (parent.height - self.height) / 2;
+                background: root.recording ? Theme.rec-bright : Theme.signal-orange;
+                border-width: 1px;
+                border-color: #00000028;
+            }
+
+            Text {
+                text: "Sampler";
+                font-family: Theme.font-sans;
+                font-size: 16px;
+                font-weight: 700;
+                letter-spacing: -0.3px;
+                color: Theme.ink-primary;
+                vertical-alignment: center;
+            }
+        }
+
+        // Right cluster: status readout pill + Stop all button
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: end;
+
+            if root.status-text != "": Rectangle {
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: Theme.well-bg;
+                border-width: 1px;
+                border-color: Theme.well-border;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+
+                    Text {
+                        text: root.status-text;
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        color: root.recording ? Theme.rec-red : Theme.ink-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            HardwareButton {
+                label: "Stop all";
+                y: (parent.height - self.height) / 2;
+                height: 26px;
+                clicked => {
+                    root.stop-all();
+                }
+            }
+        }
+    }
+
+    // Engraved bottom groove
+    Rectangle {
+        y: parent.height - 2px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.groove-dark;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.groove-light;
+    }
+}

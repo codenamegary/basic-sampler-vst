@@ -1,0 +1,100 @@
+import { Theme } from "../theme.slint";
+
+export component HardwareKnob inherits Rectangle {
+    in property <string> label: "Param";
+    in property <string> value-text: "50%";
+    in-out property <float> value: 0.5;
+    in property <float> default-value: 0.5;
+    in property <bool> pan-style: false;
+
+    callback changed(float);
+
+    property <int> frame-px: pan-style ? 56 : 60;
+    property <int> frame-index: Math.clamp(Math.round(root.value * 64), 0, 64);
+    property <float> drag-start-val: 0.5;
+    property <bool> dragging: false;
+
+    width: pan-style ? 68px : 74px;
+    height: pan-style ? 90px : 96px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 1px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 10.5px;
+            font-weight: 600;
+            color: Theme.ink-secondary;
+            horizontal-alignment: center;
+        }
+
+        Rectangle {
+            width: root.frame-px * 1px;
+            height: root.frame-px * 1px;
+            x: (parent.width - self.width) / 2;
+            background: transparent;
+
+            if !root.pan-style: Image {
+                width: 60px;
+                height: 60px;
+                source: @image-url("../assets/knob-strip.png");
+                source-clip-x: 0;
+                source-clip-y: root.frame-index * 60;
+                source-clip-width: 60;
+                source-clip-height: 60;
+                image-fit: fill;
+            }
+
+            if root.pan-style: Image {
+                width: 56px;
+                height: 56px;
+                source: @image-url("../assets/knob-pan-strip.png");
+                source-clip-x: 0;
+                source-clip-y: root.frame-index * 56;
+                source-clip-width: 56;
+                source-clip-height: 56;
+                image-fit: fill;
+            }
+
+            touch := TouchArea {
+                mouse-cursor: ns-resize;
+
+                double-clicked => {
+                    root.value = root.default-value;
+                    root.changed(root.value);
+                }
+
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left) {
+                        if (event.kind == PointerEventKind.down) {
+                            root.drag-start-val = root.value;
+                            root.dragging = true;
+                        } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                            root.dragging = false;
+                        }
+                    }
+                }
+
+                moved => {
+                    if (root.dragging) {
+                        let dy = (self.pressed-y - self.mouse-y) / 1px;
+                        let next = Math.clamp(root.drag-start-val + dy / 130.0, 0.0, 1.0);
+                        root.value = next;
+                        root.changed(next);
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.value-text;
+            font-family: Theme.font-mono;
+            font-size: 10px;
+            color: root.dragging ? Theme.ink-primary : Theme.ink-muted;
+            horizontal-alignment: center;
+        }
+    }
+}

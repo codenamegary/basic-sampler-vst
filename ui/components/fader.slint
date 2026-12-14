@@ -1,0 +1,120 @@
+import { Theme } from "../theme.slint";
+
+export component HardwareFader inherits Rectangle {
+    in property <string> label: "Level";
+    in property <string> value-text: "85%";
+    in-out property <float> value: 0.85;
+    in property <float> default-value: 0.85;
+    in property <color> accent: Theme.signal-orange;
+
+    callback changed(float);
+
+    width: 66px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 4px;
+        alignment: stretch;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 10.5px;
+            font-weight: 600;
+            color: Theme.ink-secondary;
+            horizontal-alignment: center;
+        }
+
+        track-box := Rectangle {
+            vertical-stretch: 1;
+            min-height: 112px;
+            background: transparent;
+
+            // Subtle silk-screened scale ticks flanking the fader channel
+            for tick in [0, 1, 2, 3, 4, 5, 6]: Rectangle {
+                property <length> ty: 14px + (track-box.height - 28px) * tick / 6;
+                x: 4px;
+                y: ty;
+                width: tick == 0 || tick == 3 || tick == 6 ? 7px : 4px;
+                height: 1px;
+                background: tick == 0 || tick == 3 || tick == 6 ? Theme.ink-muted : Theme.cap-border;
+            }
+            for tick in [0, 1, 2, 3, 4, 5, 6]: Rectangle {
+                property <length> ty: 14px + (track-box.height - 28px) * tick / 6;
+                x: track-box.width - (tick == 0 || tick == 3 || tick == 6 ? 11px : 8px);
+                y: ty;
+                width: tick == 0 || tick == 3 || tick == 6 ? 7px : 4px;
+                height: 1px;
+                background: tick == 0 || tick == 3 || tick == 6 ? Theme.ink-muted : Theme.cap-border;
+            }
+
+            // Machined recessed channel slot
+            slot := Rectangle {
+                x: (parent.width - 8px) / 2;
+                y: 12px;
+                width: 8px;
+                height: parent.height - 24px;
+                border-radius: 4px;
+                background: Theme.slot-bg;
+                border-width: 1px;
+                border-color: #1A1C20;
+
+                // Subtle colored level meter fill below cap
+                Rectangle {
+                    x: 2px;
+                    width: 4px;
+                    height: Math.max(0px, (parent.height - 4px) * root.value);
+                    y: parent.height - 2px - self.height;
+                    border-radius: 2px;
+                    background: root.accent;
+                    opacity: 0.85;
+                }
+            }
+
+            // Sculpted studio fader cap PNG
+            Image {
+                width: 44px;
+                height: 28px;
+                x: (parent.width - self.width) / 2;
+                y: 14px + (track-box.height - 28px) * (1.0 - root.value) - self.height / 2 + 1px;
+                source: @image-url("../assets/fader-cap.png");
+                image-fit: fill;
+            }
+
+            touch := TouchArea {
+                mouse-cursor: ns-resize;
+
+                double-clicked => {
+                    root.value = root.default-value;
+                    root.changed(root.value);
+                }
+
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                        let usable = Math.max(1.0, (track-box.height - 28px) / 1px);
+                        let next = Math.clamp(1.0 - ((self.mouse-y - 14px) / 1px) / usable, 0.0, 1.0);
+                        root.value = next;
+                        root.changed(next);
+                    }
+                }
+
+                moved => {
+                    if (self.pressed) {
+                        let usable = Math.max(1.0, (track-box.height - 28px) / 1px);
+                        let next = Math.clamp(1.0 - ((self.mouse-y - 14px) / 1px) / usable, 0.0, 1.0);
+                        root.value = next;
+                        root.changed(next);
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.value-text;
+            font-family: Theme.font-mono;
+            font-size: 10px;
+            color: touch.pressed ? Theme.ink-primary : Theme.ink-muted;
+            horizontal-alignment: center;
+        }
+    }
+}

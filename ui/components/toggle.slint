@@ -1,0 +1,65 @@
+import { Theme } from "../theme.slint";
+
+export component HardwareToggle inherits Rectangle {
+    in property <string> label: "Toggle";
+    in-out property <bool> checked: false;
+    in property <color> active-led: Theme.signal-orange;
+
+    callback toggled(bool);
+
+    height: 26px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: checked ? Theme.cap-border-strong : Theme.cap-border;
+    background: touch.pressed
+        ? Theme.cap-pressed
+        : (checked
+            ? @linear-gradient(180deg, #F3F3EE 0%, #EAEAE3 100%)
+            : (touch.has-hover
+                ? @linear-gradient(180deg, Theme.cap-hover-top 0%, Theme.cap-hover-bottom 100%)
+                : @linear-gradient(180deg, Theme.cap-top 0%, Theme.cap-bottom 100%)));
+
+    // Subtle top edge highlight when raised, subtle top inner shadow when latched
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: checked ? #00000012 : #FFFFFFD8;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        alignment: start;
+
+        // Recessed hardware indicator LED
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            y: (parent.height - self.height) / 2;
+            background: root.checked ? root.active-led : Theme.led-off;
+            border-width: 1px;
+            border-color: root.checked ? #00000033 : #A8A8A0;
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 11px;
+            font-weight: 600;
+            color: root.checked ? Theme.ink-primary : Theme.ink-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}

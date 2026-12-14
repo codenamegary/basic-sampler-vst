@@ -1,0 +1,155 @@
+import { Theme } from "../theme.slint";
+import { PianoKeyData } from "../types.slint";
+
+export component PianoKeyboard inherits Rectangle {
+    in property <[PianoKeyData]> keys;
+    in property <color> zone-accent: #E68A3E;
+
+    callback pointer-down(float, float, bool);
+    callback pointer-move(float, float);
+    callback pointer-up();
+
+    height: 112px;
+    background: transparent;
+
+    // Outer recessed keybed rail
+    bed := Rectangle {
+        x: 18px;
+        y: 2px;
+        width: parent.width - 36px;
+        height: parent.height - 14px;
+        border-radius: 5px;
+        background: #23262C;
+        border-width: 1px;
+        border-color: Theme.cap-border-strong;
+        clip: true;
+
+        // White keys layer
+        for k in root.keys: Rectangle {
+            visible: !k.is-black;
+            x: k.x-norm * bed.width;
+            y: 3px;
+            width: Math.max(8px, k.w-norm * bed.width - 1px);
+            height: bed.height - 5px;
+            border-bottom-left-radius: 3px;
+            border-bottom-right-radius: 3px;
+            border-width: 1px;
+            border-color: Theme.key-white-border;
+            background: k.pressed
+                ? @linear-gradient(180deg, #E3E3DC 0%, #D9D9D0 100%)
+                : @linear-gradient(180deg, Theme.key-white-top 0%, Theme.key-white-bottom 100%);
+
+            // Active zone subtle top strip
+            if k.in-zone: Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: 4px;
+                background: root.zone-accent;
+                opacity: k.pressed ? 1.0 : 0.72;
+            }
+
+            // Root note indicator pip
+            if k.is-root: Rectangle {
+                x: (parent.width - 7px) / 2;
+                y: parent.height - 24px;
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: root.zone-accent;
+                border-width: 1px;
+                border-color: #1F222744;
+            }
+
+            // Subtle octave C label
+            if k.label != "": Text {
+                x: 0px;
+                y: parent.height - 15px;
+                width: parent.width;
+                text: k.label;
+                font-family: Theme.font-mono;
+                font-size: 9px;
+                color: Theme.ink-muted;
+                horizontal-alignment: center;
+            }
+        }
+
+        // Black keys layer (rendered above white keys)
+        for k in root.keys: Rectangle {
+            visible: k.is-black;
+            x: k.x-norm * bed.width;
+            y: 3px;
+            width: Math.max(6px, k.w-norm * bed.width);
+            height: (bed.height - 5px) * 0.60;
+            border-bottom-left-radius: 3px;
+            border-bottom-right-radius: 3px;
+            border-width: 1px;
+            border-color: #14161A;
+            background: k.pressed
+                ? @linear-gradient(180deg, #4B505B 0%, #343840 100%)
+                : @linear-gradient(180deg, Theme.key-black-top 0%, Theme.key-black-bottom 100%);
+
+            // Sculpted bevel highlight on lower front of black key
+            Rectangle {
+                x: 2px;
+                y: parent.height - 5px;
+                width: parent.width - 4px;
+                height: 2px;
+                border-radius: 1px;
+                background: #FFFFFF22;
+            }
+
+            if k.in-zone: Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: 3px;
+                background: root.zone-accent;
+                opacity: 0.88;
+            }
+
+            if k.is-root: Rectangle {
+                x: (parent.width - 6px) / 2;
+                y: parent.height - 14px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.zone-accent;
+            }
+        }
+
+        // Top keybed shadow cast by chassis overhang
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 4px;
+            background: @linear-gradient(180deg, #00000055 0%, #00000000 100%);
+        }
+
+        // Single unified TouchArea for smooth mouse glissando across keys
+        TouchArea {
+            mouse-cursor: pointer;
+
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left) {
+                    if (event.kind == PointerEventKind.down) {
+                        let nx = Math.clamp(self.mouse-x / Math.max(1px, bed.width), 0.0, 1.0);
+                        let ny = Math.clamp(self.mouse-y / Math.max(1px, bed.height), 0.0, 1.0);
+                        root.pointer-down(nx, ny, event.modifiers.shift);
+                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                        root.pointer-up();
+                    }
+                }
+            }
+
+            moved => {
+                if (self.pressed) {
+                    let nx = Math.clamp(self.mouse-x / Math.max(1px, bed.width), 0.0, 1.0);
+                    let ny = Math.clamp(self.mouse-y / Math.max(1px, bed.height), 0.0, 1.0);
+                    root.pointer-move(nx, ny);
+                }
+            }
+        }
+    }
+}

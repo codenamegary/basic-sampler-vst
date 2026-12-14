@@ -1,7 +1,6 @@
-//! Zero-dependency VST3 layered sampler built directly on the VST3 COM ABI.
+//! VST3 layered sampler built directly on the VST3 COM ABI with a Slint software UI.
 
 mod bridge;
-mod draw;
 mod platform;
 mod sampler;
 mod ui;
@@ -9,6 +8,18 @@ mod vst3;
 mod wav;
 
 use std::ffi::c_void;
+
+/// Runs the interactive desktop preview window wired to the sampler UI controller.
+#[cfg(feature = "preview")]
+pub fn run_preview() {
+    ui::run_preview();
+}
+
+/// Renders one headless software frame of the sampler UI into a raw RGBA buffer.
+#[cfg(feature = "preview")]
+pub fn render_preview_rgba(width: i32, height: i32, ctrl_armed: bool) -> (Vec<u8>, u32, u32) {
+    ui::render_preview_rgba(width, height, ctrl_armed)
+}
 
 /// Returns the VST3 `IPluginFactory` singleton pointer for the host.
 #[unsafe(no_mangle)]

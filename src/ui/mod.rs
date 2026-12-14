@@ -1,65 +1,46 @@
-//! Platform-independent sampler UI state, hit testing, software rendering, and view surface.
+//! Slint-backed sampler UI state, callbacks, and desktop preview entry points.
 
-#![cfg_attr(
-    not(any(target_os = "windows", target_os = "linux", target_os = "macos", test)),
-    expect(
-        dead_code,
-        reason = "only instantiated by native window backends (win32/x11/macos)"
-    )
-)]
-
-mod input;
-mod layout;
-mod render;
+mod platform;
+mod plots;
 mod surface;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+
 use crate::bridge::SharedAudioBridge;
-use crate::draw::Rect;
 use crate::sampler::{NUM_PADS, PadConfig, PadState};
 
-#[cfg_attr(
-    not(any(target_os = "windows", target_os = "linux", target_os = "macos", test)),
-    expect(
-        unused_imports,
-        reason = "re-exported for native window backends (win32/x11/macos)"
-    )
-)]
 pub(crate) use surface::ViewSurface;
 
 pub(crate) const VIEW_WIDTH: i32 = 1020;
 pub(crate) const VIEW_HEIGHT: i32 = 640;
 
-pub(super) const COLOR_CHASSIS: u32 = 0x0021_2328;
-pub(super) const COLOR_PANEL: u32 = 0x0027_2A30;
-pub(super) const COLOR_RECESS: u32 = 0x0018_1A1E;
-pub(super) const COLOR_RAISED: u32 = 0x002F_333B;
-pub(super) const COLOR_SEAM: u32 = 0x0033_3740;
-pub(super) const COLOR_TEXT: u32 = 0x00EE_F0F4;
-pub(super) const COLOR_TEXT_MUTED: u32 = 0x0098_9FA9;
-pub(super) const COLOR_TEXT_DARK: u32 = 0x0014_161A;
-pub(super) const COLOR_WHITE_KEY: u32 = 0x00EC_EEF1;
-pub(super) const COLOR_WHITE_KEY_BORDER: u32 = 0x00C5_CBD4;
-pub(super) const COLOR_BLACK_KEY: u32 = 0x001C_1E23;
-pub(super) const COLOR_REC_SOFT: u32 = 0x00B8_4640;
-pub(super) const COLOR_REC_BRIGHT: u32 = 0x00FF_5B4F;
+const PIANO_NOTE_COUNT: i16 = 49; // 4 full octaves inclusive
+const MAX_RECORD_SECONDS: usize = 60;
+const TOTAL_WHITE_KEYS: f32 = 29.0;
 
 pub(super) const PAD_COLORS: [u32; NUM_PADS] = [
-    0x00E5_9A3C,
-    0x004C_9BE8,
-    0x005A_B57B,
-    0x00DF_6458,
-    0x00D8_BF4C,
-    0x009A_7BE0,
-    0x0047_B3B0,
-    0x00D6_6FA0,
+    0x00E6_8A3E, // Warm ochre
+    0x004B_8FD6, // Cobalt
+    0x004F_A678, // Sage
+    0x00D9_5B52, // Vermilion
+    0x00C9_AC3E, // Brass
+    0x0089_6FD4, // Iris
+    0x003D_9E9B, // Teal
+    0x00CC_6694, // Rose
 ];
 
-pub(super) const PIANO_NOTE_COUNT: i16 = 49; // 4 full octaves inclusive
-pub(super) const MAX_RECORD_SECONDS: usize = 60;
+#[allow(clippy::all)]
+mod generated {
+    slint::include_modules!();
+}
+
+pub(super) use generated::{PadData, PianoKeyData, SamplerWindow, ZoneBarData};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UiMouseResult {
@@ -68,101 +49,1222 @@ pub(crate) struct UiMouseResult {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TrimHandle {
-    Start,
-    End,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AdsrHandle {
+enum AdsrHandle {
     Attack,
     DecaySustain,
     Release,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ZoneDragMode {
+enum ZoneDragMode {
     Left,
     Right,
-    Move {
-        start_note: i16,
-        orig_low: i16,
-        orig_high: i16,
-        orig_root: i16,
-    },
+    Move,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DragTarget {
-    Fader(usize),
-    Pan,
-    Trim(TrimHandle),
-    Adsr(AdsrHandle),
-    Zone { pad_idx: usize, mode: ZoneDragMode },
-    PianoKey(i16),
-    PadPlay(usize),
-    PadRecord(usize),
-    RecBtn(usize),
-    AuditionBtn(usize),
+#[derive(Clone, Copy)]
+struct ZoneDragOrigin {
+    pad_idx: usize,
+    mode: ZoneDragMode,
+    start_note: i16,
+    orig_low: i16,
+    orig_high: i16,
+    orig_root: i16,
 }
 
-pub(super) struct ZoneBarLayout {
-    pub(super) pad_idx: usize,
-    pub(super) bar_rect: Rect,
+pub(super) struct UiState {
+    bridge: Arc<SharedAudioBridge>,
+    pads: [PadState; NUM_PADS],
+    selected_pad: usize,
+    playing_pad: Option<usize>,
+    recording_pad: Option<usize>,
+    auditioning: bool,
+    ctrl_held: bool,
+    shift_held: bool,
+    view_base_note: i16,
+    pressed_note: Option<i16>,
+    active_adsr_handle: Option<AdsrHandle>,
+    zone_drag: Option<ZoneDragOrigin>,
+    zone_cursor_mode: i32,
+    rec_left: Vec<f32>,
+    rec_right: Vec<f32>,
+    status_text: String,
+    open_file_dialog_requested: bool,
+    dirty_waveform: bool,
+    dirty_adsr: bool,
+    pad_model: Rc<VecModel<PadData>>,
+    zone_model: Rc<VecModel<ZoneBarData>>,
+    piano_model: Rc<VecModel<PianoKeyData>>,
 }
 
-pub(crate) struct SamplerUi {
-    pub(super) bridge: Arc<SharedAudioBridge>,
-    pub(super) width: i32,
-    pub(super) height: i32,
-    pub(super) pads: [PadState; NUM_PADS],
-    pub(super) selected_pad: usize,
-    pub(super) hovered_pad: Option<usize>,
-    pub(super) ctrl_held: bool,
-    pub(super) view_base_note: i16,
-    pub(super) active_drag: Option<DragTarget>,
-    pub(super) pressed_note: Option<i16>,
-    pub(super) rec_left: Vec<f32>,
-    pub(super) rec_right: Vec<f32>,
-    pub(super) status_text: String,
-}
-
-impl SamplerUi {
-    #[must_use]
-    pub(crate) fn new(bridge: Arc<SharedAudioBridge>) -> Self {
+impl UiState {
+    fn new(bridge: Arc<SharedAudioBridge>) -> Self {
         let pads = bridge.snapshot_pads();
         Self {
             bridge,
-            width: VIEW_WIDTH,
-            height: VIEW_HEIGHT,
             pads,
             selected_pad: 0,
-            hovered_pad: None,
+            playing_pad: None,
+            recording_pad: None,
+            auditioning: false,
             ctrl_held: false,
+            shift_held: false,
             view_base_note: 36, // C2
-            active_drag: None,
             pressed_note: None,
+            active_adsr_handle: None,
+            zone_drag: None,
+            zone_cursor_mode: 0,
             rec_left: Vec::new(),
             rec_right: Vec::new(),
-            status_text: String::new(),
+            status_text: String::from("Ready"),
+            open_file_dialog_requested: false,
+            dirty_waveform: true,
+            dirty_adsr: true,
+            pad_model: Rc::new(VecModel::default()),
+            zone_model: Rc::new(VecModel::default()),
+            piano_model: Rc::new(VecModel::default()),
         }
     }
 
-    pub(crate) fn resize(&mut self, width: i32, height: i32) {
-        self.width = width.max(640);
-        self.height = height.max(480);
-    }
-
-    pub(super) fn recording_pad(&self) -> Option<usize> {
-        match self.active_drag {
-            Some(DragTarget::PadRecord(idx) | DragTarget::RecBtn(idx)) => Some(idx),
-            _ => None,
-        }
-    }
-
-    pub(super) fn update_selected_config(&mut self, f: impl Fn(&mut PadConfig)) {
+    fn update_selected_config(&mut self, f: impl Fn(&mut PadConfig)) {
         let idx = self.selected_pad;
         f(&mut self.pads[idx].config);
         self.bridge.update_pad_config(idx, f);
     }
+
+    fn sync_window(&mut self, win: &SamplerWindow) {
+        let pad_items: Vec<PadData> = self
+            .pads
+            .iter()
+            .enumerate()
+            .map(|(i, p)| PadData {
+                index: i as i32,
+                name: SharedString::from(p.name.as_str()),
+                accent: color_from_rgb(PAD_COLORS[i]),
+                loaded: p.buffer.is_some(),
+                muted: p.config.muted,
+                selected: i == self.selected_pad,
+                playing: self.playing_pad == Some(i),
+                recording: self.recording_pad == Some(i),
+                low_note_label: SharedString::from(note_name(p.config.low_note)),
+                high_note_label: SharedString::from(note_name(p.config.high_note)),
+            })
+            .collect();
+        self.pad_model.set_vec(pad_items);
+
+        let sel = &self.pads[self.selected_pad];
+        let cfg = sel.config;
+        let accent_rgb = PAD_COLORS[self.selected_pad];
+
+        win.set_status_text(SharedString::from(self.status_text.as_str()));
+        win.set_ctrl_armed(self.ctrl_held);
+        win.set_recording(self.recording_pad.is_some());
+        win.set_auditioning(self.auditioning);
+
+        win.set_selected_pad_name(SharedString::from(sel.name.as_str()));
+        win.set_selected_pad_accent(color_from_rgb(accent_rgb));
+        win.set_selected_pad_loaded(
+            sel.buffer.is_some() || self.recording_pad == Some(self.selected_pad),
+        );
+
+        win.set_trim_start(cfg.trim_start);
+        win.set_trim_end(cfg.trim_end);
+
+        win.set_attack_norm(norm_from_ms(cfg.attack_ms, 2000.0));
+        win.set_decay_norm(norm_from_ms(cfg.decay_ms, 3000.0));
+        win.set_sustain_norm(cfg.sustain.clamp(0.0, 1.0));
+        win.set_release_norm(norm_from_ms(cfg.release_ms, 4000.0));
+        win.set_level_norm(cfg.gain.clamp(0.0, 1.0));
+        win.set_pan_norm(((cfg.pan + 1.0) * 0.5).clamp(0.0, 1.0));
+
+        win.set_attack_text(SharedString::from(format_ms(cfg.attack_ms)));
+        win.set_decay_text(SharedString::from(format_ms(cfg.decay_ms)));
+        win.set_sustain_text(SharedString::from(format!(
+            "{}%",
+            (cfg.sustain.clamp(0.0, 1.0) * 100.0).round() as i32
+        )));
+        win.set_release_text(SharedString::from(format_ms(cfg.release_ms)));
+        win.set_level_text(SharedString::from(format!(
+            "{}%",
+            (cfg.gain.clamp(0.0, 1.0) * 100.0).round() as i32
+        )));
+        win.set_pan_text(SharedString::from(format_pan(cfg.pan)));
+
+        win.set_low_note_text(SharedString::from(note_name(cfg.low_note)));
+        win.set_root_note_text(SharedString::from(note_name(cfg.root_note)));
+        win.set_high_note_text(SharedString::from(note_name(cfg.high_note)));
+
+        win.set_pitch_track(cfg.pitch_track);
+        win.set_one_shot(cfg.one_shot);
+        win.set_muted(cfg.muted);
+
+        if self.dirty_waveform {
+            let img = if self.recording_pad == Some(self.selected_pad) {
+                plots::render_recording_waveform_image(&self.rec_left, &self.rec_right)
+            } else {
+                plots::render_waveform_image(sel.buffer.as_deref(), accent_rgb)
+            };
+            win.set_waveform_image(img);
+            self.dirty_waveform = false;
+        }
+
+        if self.dirty_adsr {
+            win.set_adsr_image(plots::render_adsr_image(cfg, accent_rgb));
+            self.dirty_adsr = false;
+        }
+
+        self.sync_zone_and_piano_models();
+    }
+
+    fn sync_adsr_only(&mut self, win: &SamplerWindow) {
+        let cfg = self.pads[self.selected_pad].config;
+        let accent_rgb = PAD_COLORS[self.selected_pad];
+        win.set_attack_norm(norm_from_ms(cfg.attack_ms, 2000.0));
+        win.set_decay_norm(norm_from_ms(cfg.decay_ms, 3000.0));
+        win.set_sustain_norm(cfg.sustain.clamp(0.0, 1.0));
+        win.set_release_norm(norm_from_ms(cfg.release_ms, 4000.0));
+        win.set_attack_text(SharedString::from(format_ms(cfg.attack_ms)));
+        win.set_decay_text(SharedString::from(format_ms(cfg.decay_ms)));
+        win.set_sustain_text(SharedString::from(format!(
+            "{}%",
+            (cfg.sustain.clamp(0.0, 1.0) * 100.0).round() as i32
+        )));
+        win.set_release_text(SharedString::from(format_ms(cfg.release_ms)));
+        if self.dirty_adsr {
+            win.set_adsr_image(plots::render_adsr_image(cfg, accent_rgb));
+            self.dirty_adsr = false;
+        }
+    }
+
+    fn sync_zone_and_piano_only(&self, win: &SamplerWindow) {
+        let sel = &self.pads[self.selected_pad];
+        let cfg = sel.config;
+        win.set_low_note_text(SharedString::from(note_name(cfg.low_note)));
+        win.set_root_note_text(SharedString::from(note_name(cfg.root_note)));
+        win.set_high_note_text(SharedString::from(note_name(cfg.high_note)));
+        self.sync_zone_and_piano_models();
+    }
+
+    fn set_zone_cursor_mode(&mut self, win: &SamplerWindow, mode: i32) {
+        if self.zone_cursor_mode != mode {
+            self.zone_cursor_mode = mode;
+            win.set_zone_cursor_mode(mode);
+        }
+    }
+
+    fn hit_test_zone_bar(
+        &self,
+        nx: f32,
+        y_px: f32,
+        rail_w: f32,
+        rail_h: f32,
+    ) -> Option<(usize, ZoneDragMode)> {
+        let base = self.view_base_note;
+        let top = base + PIANO_NOTE_COUNT - 1;
+        let loaded_count = self.pads.iter().filter(|p| p.buffer.is_some()).count();
+        let row_count = loaded_count.max(1) as f32;
+        let row_h = ((rail_h - 8.0) / row_count).clamp(13.0, 22.0);
+
+        let mut row = 0usize;
+        for (pad_idx, pad) in self.pads.iter().enumerate() {
+            if pad.buffer.is_none() {
+                continue;
+            }
+            let cur_row = row;
+            row += 1;
+            let cfg = pad.config;
+            if cfg.high_note < base || cfg.low_note > top {
+                continue;
+            }
+            let y0 = 4.0 + cur_row as f32 * row_h;
+            let y1 = y0 + row_h;
+            if y_px < y0 || y_px > y1 {
+                continue;
+            }
+            let vis_low = cfg.low_note.clamp(base, top);
+            let vis_high = cfg.high_note.clamp(base, top);
+            let (lx, _) = key_norm_bounds(base, vis_low);
+            let (hx, hw) = key_norm_bounds(base, vis_high);
+            let x_norm = lx.clamp(0.0, 1.0);
+            let w_norm = ((hx + hw) - x_norm).clamp(0.02, 1.0 - x_norm);
+            if nx < x_norm || nx > x_norm + w_norm {
+                continue;
+            }
+            let edge = (12.0 / rail_w.max(1.0)).min(w_norm / 3.0);
+            let mode = if nx < x_norm + edge {
+                ZoneDragMode::Left
+            } else if nx >= x_norm + w_norm - edge {
+                ZoneDragMode::Right
+            } else {
+                ZoneDragMode::Move
+            };
+            return Some((pad_idx, mode));
+        }
+        None
+    }
+
+    fn sync_zone_and_piano_models(&self) {
+        let base = self.view_base_note;
+        let top = base + PIANO_NOTE_COUNT - 1;
+        let loaded_indices: Vec<usize> = self
+            .pads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.buffer.is_some().then_some(i))
+            .collect();
+        let row_count = loaded_indices.len().max(1) as i32;
+
+        let mut zones = Vec::with_capacity(loaded_indices.len());
+        for (row, &pad_idx) in loaded_indices.iter().enumerate() {
+            let pad = &self.pads[pad_idx];
+            let cfg = pad.config;
+            if cfg.high_note < base || cfg.low_note > top {
+                continue;
+            }
+            let vis_low = cfg.low_note.clamp(base, top);
+            let vis_high = cfg.high_note.clamp(base, top);
+            let (lx, _) = key_norm_bounds(base, vis_low);
+            let (hx, hw) = key_norm_bounds(base, vis_high);
+            let x_norm = lx.clamp(0.0, 1.0);
+            let w_norm = ((hx + hw) - x_norm).clamp(0.02, 1.0 - x_norm);
+
+            let root_norm = if cfg.root_note >= base && cfg.root_note <= top {
+                let (rx, rw) = key_norm_bounds(base, cfg.root_note);
+                let rc = rx + rw * 0.5;
+                (rc - x_norm) / w_norm.max(1e-4)
+            } else {
+                -1.0
+            };
+
+            zones.push(ZoneBarData {
+                pad_index: pad_idx as i32,
+                label: SharedString::from(format!("{}: {}", pad_idx + 1, pad.name)),
+                accent: color_from_rgb(PAD_COLORS[pad_idx]),
+                selected: pad_idx == self.selected_pad,
+                x_norm,
+                w_norm,
+                root_norm,
+                row: row as i32,
+                row_count,
+            });
+        }
+        self.zone_model.set_vec(zones);
+
+        let sel_cfg = self.pads[self.selected_pad].config;
+        let mut keys = Vec::with_capacity(PIANO_NOTE_COUNT as usize);
+        for offset in 0..PIANO_NOTE_COUNT {
+            let midi = base + offset;
+            let (x_norm, w_norm) = key_norm_bounds(base, midi);
+            let is_black = is_black_key(midi);
+            let label = if !is_black && midi.rem_euclid(12) == 0 {
+                SharedString::from(note_name(midi))
+            } else {
+                SharedString::default()
+            };
+            keys.push(PianoKeyData {
+                midi_note: i32::from(midi),
+                is_black,
+                label,
+                x_norm,
+                w_norm,
+                pressed: self.pressed_note == Some(midi),
+                in_zone: midi >= sel_cfg.low_note && midi <= sel_cfg.high_note,
+                is_root: midi == sel_cfg.root_note,
+            });
+        }
+        self.piano_model.set_vec(keys);
+    }
+
+    fn begin_recording(&mut self, pad_idx: usize) {
+        self.selected_pad = pad_idx;
+        self.rec_left.clear();
+        self.rec_right.clear();
+        self.recording_pad = Some(pad_idx);
+        self.bridge.start_recording();
+        self.status_text = format!("Recording Pad {} (release to stop)", pad_idx + 1);
+        self.dirty_waveform = true;
+        self.dirty_adsr = true;
+    }
+
+    fn finish_recording(&mut self) {
+        let Some(pad_idx) = self.recording_pad.take() else {
+            return;
+        };
+        self.bridge.stop_recording();
+        let sr = self.bridge.sample_rate();
+        let max_frames = usize::try_from(sr).unwrap_or(44_100) * MAX_RECORD_SECONDS;
+        self.bridge
+            .drain_captured_frames(&mut self.rec_left, &mut self.rec_right, max_frames);
+
+        let left = std::mem::take(&mut self.rec_left);
+        let right = std::mem::take(&mut self.rec_right);
+        let peak = left
+            .iter()
+            .chain(right.iter())
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+
+        if left.is_empty() || peak < 1e-6 {
+            let (ni, ch, act_mask, sil) = self.bridge.input_diag();
+            let frames = left.len();
+            self.status_text =
+                format!("No sidechain audio (in={ni} ch={ch} act={act_mask} sil={sil} f={frames})");
+        } else {
+            let secs = left.len() as f32 / sr as f32;
+            self.bridge.commit_recorded_pad(pad_idx, sr, left, right);
+            self.pads = self.bridge.snapshot_pads();
+            self.status_text = format!("Recorded {secs:.2}s onto Pad {}", pad_idx + 1);
+        }
+        self.dirty_waveform = true;
+        self.dirty_adsr = true;
+    }
+
+    pub(super) fn load_file_into_pad(&mut self, target_pad: usize, path: &str) {
+        let pad_idx = target_pad.min(NUM_PADS - 1);
+        self.selected_pad = pad_idx;
+        match self.bridge.load_pad_wav(pad_idx, path) {
+            Ok(file_name) => {
+                self.pads = self.bridge.snapshot_pads();
+                self.status_text = format!("Loaded {file_name}");
+            }
+            Err(err) => {
+                self.status_text = format!("WAV error: {err}");
+            }
+        }
+        self.dirty_waveform = true;
+        self.dirty_adsr = true;
+    }
+
+    pub(super) fn on_timer(&mut self, ctrl_held: bool) -> bool {
+        let mut changed = false;
+        if self.ctrl_held != ctrl_held {
+            self.ctrl_held = ctrl_held;
+            changed = true;
+        }
+        if let Some(pad_idx) = self.recording_pad {
+            let sr = self.bridge.sample_rate();
+            let max_frames = usize::try_from(sr).unwrap_or(44_100) * MAX_RECORD_SECONDS;
+            self.bridge
+                .drain_captured_frames(&mut self.rec_left, &mut self.rec_right, max_frames);
+            let secs = self.rec_left.len() as f32 / sr as f32;
+            let peak_pct = (self.bridge.input_peak().clamp(0.0, 1.0) * 100.0).round() as i32;
+            self.status_text = format!("Rec Pad {}  {secs:.1}s  in {peak_pct}%", pad_idx + 1);
+            self.dirty_waveform = true;
+            changed = true;
+        }
+        changed
+    }
+
+    fn apply_adsr_drag(&mut self, nx: f32, ny: f32) {
+        let Some(handle) = self.active_adsr_handle else {
+            return;
+        };
+        let px = 0.04;
+        let py = 0.14;
+        let iw = 1.0 - 2.0 * px;
+        let ih = 1.0 - 2.0 * py;
+        let base_y = 1.0 - py;
+
+        let cfg = self.pads[self.selected_pad].config;
+        match handle {
+            AdsrHandle::Attack => {
+                let a_norm = ((nx - px) / (iw * 0.28)).clamp(0.0, 1.0);
+                let ms = ms_from_norm(a_norm, 2000.0);
+                self.update_selected_config(|c| c.attack_ms = ms);
+            }
+            AdsrHandle::DecaySustain => {
+                let ax = px + norm_from_ms(cfg.attack_ms, 2000.0) * iw * 0.28;
+                let d_norm = ((nx - ax) / (iw * 0.28)).clamp(0.0, 1.0);
+                let d_ms = ms_from_norm(d_norm, 3000.0);
+                let sustain = ((base_y - ny) / ih).clamp(0.0, 1.0);
+                self.update_selected_config(|c| {
+                    c.decay_ms = d_ms;
+                    c.sustain = sustain;
+                });
+            }
+            AdsrHandle::Release => {
+                let ax = px + norm_from_ms(cfg.attack_ms, 2000.0) * iw * 0.28;
+                let dx = ax + norm_from_ms(cfg.decay_ms, 3000.0) * iw * 0.28;
+                let sx = dx + iw * 0.18;
+                let r_norm = ((nx - sx) / (iw * 0.26)).clamp(0.0, 1.0);
+                let r_ms = ms_from_norm(r_norm, 4000.0);
+                self.update_selected_config(|c| c.release_ms = r_ms);
+            }
+        }
+        self.dirty_adsr = true;
+    }
+
+    fn hit_test_piano_norm(&self, nx: f32, ny: f32) -> Option<i16> {
+        let base = self.view_base_note;
+        // Black keys sit on top in the upper 60% of the keybed.
+        if ny <= 0.62 {
+            for offset in 0..PIANO_NOTE_COUNT {
+                let midi = base + offset;
+                if is_black_key(midi) {
+                    let (kx, kw) = key_norm_bounds(base, midi);
+                    if nx >= kx && nx <= kx + kw {
+                        return Some(midi);
+                    }
+                }
+            }
+        }
+        for offset in 0..PIANO_NOTE_COUNT {
+            let midi = base + offset;
+            if !is_black_key(midi) {
+                let (kx, kw) = key_norm_bounds(base, midi);
+                if nx >= kx && nx <= kx + kw {
+                    return Some(midi);
+                }
+            }
+        }
+        None
+    }
+
+    fn norm_x_to_midi(&self, nx: f32) -> i16 {
+        let base = self.view_base_note;
+        let mut best_note = base;
+        let mut best_dist = f32::MAX;
+        for offset in 0..PIANO_NOTE_COUNT {
+            let midi = base + offset;
+            let (kx, kw) = key_norm_bounds(base, midi);
+            let dist = (nx - (kx + kw * 0.5)).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                best_note = midi;
+            }
+        }
+        best_note
+    }
+}
+
+/// Wires all Slint UI callbacks and models onto a `SamplerWindow`.
+pub(super) fn bind_window(
+    window: &SamplerWindow,
+    bridge: Arc<SharedAudioBridge>,
+) -> Rc<RefCell<UiState>> {
+    let state = Rc::new(RefCell::new(UiState::new(bridge)));
+
+    {
+        let mut st = state.borrow_mut();
+        window.set_pads(ModelRc::from(Rc::clone(&st.pad_model)));
+        window.set_zone_bars(ModelRc::from(Rc::clone(&st.zone_model)));
+        window.set_piano_keys(ModelRc::from(Rc::clone(&st.piano_model)));
+        st.sync_window(window);
+    }
+
+    // Stop all
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_stop_all(move || {
+            let mut s = st.borrow_mut();
+            s.bridge.push_all_notes_off();
+            s.pressed_note = None;
+            s.playing_pad = None;
+            s.auditioning = false;
+            s.status_text = String::from("Stopped all voices");
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Clear all pads
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_clear_all(move || {
+            let mut s = st.borrow_mut();
+            s.bridge.clear_all_pads();
+            s.pads = s.bridge.snapshot_pads();
+            s.status_text = String::from("Cleared all pads");
+            s.dirty_waveform = true;
+            s.dirty_adsr = true;
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Modifier hotkey tracking (for standalone preview + FocusScope key events)
+    {
+        let st = Rc::clone(&state);
+        window.on_ctrl_modifier_changed(move |held| {
+            st.borrow_mut().ctrl_held = held;
+        });
+    }
+
+    // Pad press / release
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_pad_pressed(move |idx, rec_mod| {
+            let pad_idx = usize::try_from(idx).unwrap_or(0).min(NUM_PADS - 1);
+            let mut s = st.borrow_mut();
+            s.selected_pad = pad_idx;
+            s.dirty_waveform = true;
+            s.dirty_adsr = true;
+            if rec_mod || s.ctrl_held {
+                s.begin_recording(pad_idx);
+            } else {
+                s.playing_pad = Some(pad_idx);
+                s.bridge.push_pad_on(pad_idx, 0.9);
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_pad_released(move |idx| {
+            let pad_idx = usize::try_from(idx).unwrap_or(0).min(NUM_PADS - 1);
+            let mut s = st.borrow_mut();
+            if s.recording_pad == Some(pad_idx) {
+                s.finish_recording();
+            } else {
+                s.playing_pad = None;
+                s.bridge.push_pad_off(pad_idx);
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Inspector header actions: Rec (hold), Load, Play (hold), Clear
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_rec_down(move || {
+            let mut s = st.borrow_mut();
+            let idx = s.selected_pad;
+            s.begin_recording(idx);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_rec_up(move || {
+            let mut s = st.borrow_mut();
+            s.finish_recording();
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_load_clicked(move || {
+            let mut s = st.borrow_mut();
+            s.open_file_dialog_requested = true;
+            s.status_text = String::from("Select a WAV file to load");
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_play_down(move || {
+            let mut s = st.borrow_mut();
+            let idx = s.selected_pad;
+            s.auditioning = true;
+            s.bridge.push_pad_on(idx, 0.9);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_play_up(move || {
+            let mut s = st.borrow_mut();
+            let idx = s.selected_pad;
+            s.auditioning = false;
+            s.bridge.push_pad_off(idx);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_clear_pad(move || {
+            let mut s = st.borrow_mut();
+            let idx = s.selected_pad;
+            s.bridge.clear_pad(idx);
+            s.pads = s.bridge.snapshot_pads();
+            s.status_text = format!("Cleared Pad {}", idx + 1);
+            s.dirty_waveform = true;
+            s.dirty_adsr = true;
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Waveform trim handles (surgical update: Slint already updated trim-start/trim-end)
+    {
+        let st = Rc::clone(&state);
+        window.on_trim_changed(move |is_end, norm| {
+            let mut s = st.borrow_mut();
+            s.update_selected_config(|c| {
+                if is_end {
+                    c.trim_end = norm.clamp(c.trim_start + 0.01, 1.0);
+                } else {
+                    c.trim_start = norm.clamp(0.0, c.trim_end - 0.01);
+                }
+            });
+        });
+    }
+
+    // Direct ADSR OLED screen dragging (surgical update: ADSR properties + curve only)
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_adsr_screen_down(move |nx, ny| {
+            let mut s = st.borrow_mut();
+            let pts = plots::adsr_points_norm(s.pads[s.selected_pad].config);
+            let d_a = (nx - pts[1].0).hypot(ny - pts[1].1);
+            let d_ds = (nx - pts[2].0).hypot(ny - pts[2].1);
+            let d_r = (nx - pts[4].0).hypot(ny - pts[4].1);
+            s.active_adsr_handle = Some(if d_a <= d_ds && d_a <= d_r {
+                AdsrHandle::Attack
+            } else if d_ds <= d_r {
+                AdsrHandle::DecaySustain
+            } else {
+                AdsrHandle::Release
+            });
+            s.apply_adsr_drag(nx, ny);
+            if let Some(w) = weak.upgrade() {
+                s.sync_adsr_only(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_adsr_screen_move(move |nx, ny| {
+            let mut s = st.borrow_mut();
+            s.apply_adsr_drag(nx, ny);
+            if let Some(w) = weak.upgrade() {
+                s.sync_adsr_only(&w);
+            }
+        });
+    }
+
+    // Knobs and Level fader (surgical updates: avoid rebuilding pad/zone/piano models on drag)
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_attack_changed(move |v| {
+            let mut s = st.borrow_mut();
+            let ms = ms_from_norm(v, 2000.0);
+            s.update_selected_config(|c| c.attack_ms = ms);
+            s.dirty_adsr = true;
+            if let Some(w) = weak.upgrade() {
+                s.sync_adsr_only(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_decay_changed(move |v| {
+            let mut s = st.borrow_mut();
+            let ms = ms_from_norm(v, 3000.0);
+            s.update_selected_config(|c| c.decay_ms = ms);
+            s.dirty_adsr = true;
+            if let Some(w) = weak.upgrade() {
+                s.sync_adsr_only(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_sustain_changed(move |v| {
+            let mut s = st.borrow_mut();
+            let sustain = v.clamp(0.0, 1.0);
+            s.update_selected_config(|c| c.sustain = sustain);
+            s.dirty_adsr = true;
+            if let Some(w) = weak.upgrade() {
+                s.sync_adsr_only(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_release_changed(move |v| {
+            let mut s = st.borrow_mut();
+            let ms = ms_from_norm(v, 4000.0);
+            s.update_selected_config(|c| c.release_ms = ms);
+            s.dirty_adsr = true;
+            if let Some(w) = weak.upgrade() {
+                s.sync_adsr_only(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_level_changed(move |v| {
+            let mut s = st.borrow_mut();
+            let gain = v.clamp(0.0, 1.0);
+            s.update_selected_config(|c| c.gain = gain);
+            if let Some(w) = weak.upgrade() {
+                w.set_level_text(SharedString::from(format!(
+                    "{}%",
+                    (gain * 100.0).round() as i32
+                )));
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_pan_changed(move |v| {
+            let mut s = st.borrow_mut();
+            let pan = (v.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0);
+            s.update_selected_config(|c| c.pan = pan);
+            if let Some(w) = weak.upgrade() {
+                w.set_pan_text(SharedString::from(format_pan(pan)));
+            }
+        });
+    }
+
+    // Note steppers
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_step_low(move |delta| {
+            let mut s = st.borrow_mut();
+            let d = delta as i16;
+            s.update_selected_config(|c| {
+                c.low_note = (c.low_note + d).clamp(0, c.high_note);
+            });
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_step_root(move |delta| {
+            let mut s = st.borrow_mut();
+            let d = delta as i16;
+            s.update_selected_config(|c| {
+                c.root_note = (c.root_note + d).clamp(0, 127);
+            });
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_step_high(move |delta| {
+            let mut s = st.borrow_mut();
+            let d = delta as i16;
+            s.update_selected_config(|c| {
+                c.high_note = (c.high_note + d).clamp(c.low_note, 127);
+            });
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Toggles
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_pitch_toggled(move |on| {
+            let mut s = st.borrow_mut();
+            s.update_selected_config(|c| c.pitch_track = on);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_oneshot_toggled(move |on| {
+            let mut s = st.borrow_mut();
+            s.update_selected_config(|c| c.one_shot = on);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_mute_toggled(move |on| {
+            let mut s = st.borrow_mut();
+            s.update_selected_config(|c| c.muted = on);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Octave buttons
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_octave_down(move || {
+            let mut s = st.borrow_mut();
+            let max_base = 127 - PIANO_NOTE_COUNT + 1;
+            s.view_base_note = (s.view_base_note - 12).clamp(0, max_base);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_octave_up(move || {
+            let mut s = st.borrow_mut();
+            let max_base = 127 - PIANO_NOTE_COUNT + 1;
+            s.view_base_note = (s.view_base_note + 12).clamp(0, max_base);
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+
+    // Key-zone bar hover cursor and dragging
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_zone_pointer_hover(move |nx, y_px, rail_w, rail_h| {
+            let mut s = st.borrow_mut();
+            let mode = match s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) {
+                None => 0,
+                Some((_, ZoneDragMode::Left | ZoneDragMode::Right)) => 1,
+                Some((_, ZoneDragMode::Move)) => 2,
+            };
+            if let Some(w) = weak.upgrade() {
+                s.set_zone_cursor_mode(&w, mode);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_zone_pointer_leave(move || {
+            let mut s = st.borrow_mut();
+            if let Some(w) = weak.upgrade() {
+                s.set_zone_cursor_mode(&w, 0);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_zone_pointer_down(move |nx, y_px, rail_w, rail_h| {
+            let mut s = st.borrow_mut();
+            let Some((idx, mode)) = s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) else {
+                s.zone_drag = None;
+                if let Some(w) = weak.upgrade() {
+                    s.set_zone_cursor_mode(&w, 0);
+                }
+                return;
+            };
+            let switched = s.selected_pad != idx;
+            s.selected_pad = idx;
+            if switched {
+                s.dirty_waveform = true;
+                s.dirty_adsr = true;
+            }
+            let cfg = s.pads[idx].config;
+            let start_note = s.norm_x_to_midi(nx);
+            s.zone_drag = Some(ZoneDragOrigin {
+                pad_idx: idx,
+                mode,
+                start_note,
+                orig_low: cfg.low_note,
+                orig_high: cfg.high_note,
+                orig_root: cfg.root_note,
+            });
+            let cursor_mode = match mode {
+                ZoneDragMode::Left | ZoneDragMode::Right => 1,
+                ZoneDragMode::Move => 3,
+            };
+            if let Some(w) = weak.upgrade() {
+                s.set_zone_cursor_mode(&w, cursor_mode);
+                if switched {
+                    s.sync_window(&w);
+                } else {
+                    s.sync_zone_and_piano_only(&w);
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_zone_pointer_move(move |nx| {
+            let mut s = st.borrow_mut();
+            let Some(orig) = s.zone_drag else {
+                return;
+            };
+            let idx = orig.pad_idx;
+            let note = s.norm_x_to_midi(nx);
+            match orig.mode {
+                ZoneDragMode::Left => {
+                    let low = note.clamp(0, s.pads[idx].config.high_note);
+                    if low == s.pads[idx].config.low_note {
+                        return;
+                    }
+                    s.pads[idx].config.low_note = low;
+                    s.bridge.update_pad_config(idx, |c| c.low_note = low);
+                }
+                ZoneDragMode::Right => {
+                    let high = note.clamp(s.pads[idx].config.low_note, 127);
+                    if high == s.pads[idx].config.high_note {
+                        return;
+                    }
+                    s.pads[idx].config.high_note = high;
+                    s.bridge.update_pad_config(idx, |c| c.high_note = high);
+                }
+                ZoneDragMode::Move => {
+                    let raw_delta = note - orig.start_note;
+                    let min_delta = -orig.orig_low;
+                    let max_delta = 127 - orig.orig_high;
+                    let delta = raw_delta.clamp(min_delta, max_delta);
+                    let low = orig.orig_low + delta;
+                    let high = orig.orig_high + delta;
+                    let root = (orig.orig_root + delta).clamp(0, 127);
+                    if low == s.pads[idx].config.low_note
+                        && high == s.pads[idx].config.high_note
+                        && root == s.pads[idx].config.root_note
+                    {
+                        return;
+                    }
+                    s.pads[idx].config.low_note = low;
+                    s.pads[idx].config.high_note = high;
+                    s.pads[idx].config.root_note = root;
+                    s.bridge.update_pad_config(idx, |c| {
+                        c.low_note = low;
+                        c.high_note = high;
+                        c.root_note = root;
+                    });
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_zone_and_piano_only(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_zone_pointer_up(move |nx, y_px, rail_w, rail_h| {
+            let mut s = st.borrow_mut();
+            let was_dragging = s.zone_drag.take().is_some();
+            let rest_cursor = match s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) {
+                None => 0,
+                Some((_, ZoneDragMode::Left | ZoneDragMode::Right)) => 1,
+                Some((_, ZoneDragMode::Move)) => 2,
+            };
+            if let Some(w) = weak.upgrade() {
+                s.set_zone_cursor_mode(&w, rest_cursor);
+                if was_dragging {
+                    // Update pad card low/high range badge on release.
+                    s.sync_window(&w);
+                }
+            }
+        });
+    }
+
+    // Piano interaction (click, Shift+click root note, glissando drag)
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_piano_pointer_down(move |nx, ny, shift_mod| {
+            let mut s = st.borrow_mut();
+            let Some(note) = s.hit_test_piano_norm(nx, ny) else {
+                return;
+            };
+            if shift_mod || s.shift_held {
+                s.update_selected_config(|c| {
+                    c.root_note = note;
+                    if note < c.low_note {
+                        c.low_note = note;
+                    }
+                    if note > c.high_note {
+                        c.high_note = note;
+                    }
+                });
+                s.status_text = format!("Root set to {}", note_name(note));
+            } else {
+                if let Some(prev) = s.pressed_note.replace(note) {
+                    s.bridge.push_note_off(prev);
+                }
+                s.bridge.push_note_on(note, 0.85);
+                s.status_text = format!("Playing {}", note_name(note));
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_piano_pointer_move(move |nx, ny| {
+            let mut s = st.borrow_mut();
+            let Some(prev) = s.pressed_note else {
+                return;
+            };
+            if let Some(note) = s.hit_test_piano_norm(nx, ny)
+                && note != prev
+            {
+                s.bridge.push_note_off(prev);
+                s.bridge.push_note_on(note, 0.85);
+                s.pressed_note = Some(note);
+                s.status_text = format!("Playing {}", note_name(note));
+                if let Some(w) = weak.upgrade() {
+                    s.sync_window(&w);
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_piano_pointer_up(move || {
+            let mut s = st.borrow_mut();
+            if let Some(note) = s.pressed_note.take() {
+                s.bridge.push_note_off(note);
+                if let Some(w) = weak.upgrade() {
+                    s.sync_window(&w);
+                }
+            }
+        });
+    }
+
+    state
+}
+
+#[inline]
+fn color_from_rgb(rgb: u32) -> Color {
+    Color::from_rgb_u8(
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+    )
+}
+
+#[inline]
+fn ms_from_norm(norm: f32, max_ms: f32) -> f32 {
+    let t = norm.clamp(0.0, 1.0);
+    1.0 + t * t * (max_ms - 1.0)
+}
+
+#[inline]
+fn norm_from_ms(ms: f32, max_ms: f32) -> f32 {
+    ((ms - 1.0) / (max_ms - 1.0)).clamp(0.0, 1.0).sqrt()
+}
+
+fn format_ms(ms: f32) -> String {
+    if ms >= 1000.0 {
+        format!("{:.2} s", ms / 1000.0)
+    } else {
+        format!("{} ms", ms.round() as i32)
+    }
+}
+
+fn format_pan(pan: f32) -> String {
+    if pan.abs() < 0.03 {
+        String::from("C")
+    } else {
+        let pct = (pan.abs() * 100.0).round() as i32;
+        if pan < 0.0 {
+            format!("L{pct}")
+        } else {
+            format!("R{pct}")
+        }
+    }
+}
+
+fn note_name(midi: i16) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let idx = usize::try_from(midi.rem_euclid(12)).unwrap_or(0);
+    let oct = midi.div_euclid(12) - 1;
+    format!("{}{}", NAMES[idx], oct)
+}
+
+const fn is_black_key(midi: i16) -> bool {
+    matches!(midi.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
+}
+
+fn white_key_index_from_base(base: i16, midi: i16) -> i32 {
+    let mut count = 0;
+    for n in base..midi {
+        if !is_black_key(n) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn key_norm_bounds(base: i16, midi: i16) -> (f32, f32) {
+    let white_idx = white_key_index_from_base(base, midi) as f32;
+    let white_w = 1.0 / TOTAL_WHITE_KEYS;
+    if !is_black_key(midi) {
+        (white_idx * white_w, white_w)
+    } else {
+        let black_w = white_w * 0.62;
+        (white_idx * white_w - black_w * 0.5, black_w)
+    }
+}
+
+/// Interactive desktop preview using Slint's winit + software backend.
+#[cfg(feature = "preview")]
+pub(crate) fn run_preview() {
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let window = SamplerWindow::new().expect("create Slint preview window");
+    let _state = bind_window(&window, bridge);
+    window.run().expect("run Slint preview event loop");
+}
+
+/// Renders one headless software frame of the sampler UI into RGBA bytes for visual inspection.
+#[cfg(feature = "preview")]
+pub(crate) fn render_preview_rgba(
+    width: i32,
+    height: i32,
+    ctrl_armed: bool,
+) -> (Vec<u8>, u32, u32) {
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let mut surface = ViewSurface::new(width, height, bridge);
+    if ctrl_armed {
+        let _ = surface.on_mouse_move(220, 125, true);
+    }
+    let (pixels, w, h) = surface.present_pixels();
+    let mut rgba = Vec::with_capacity(pixels.len() * 4);
+    for &p in pixels {
+        rgba.push(((p >> 16) & 0xFF) as u8);
+        rgba.push(((p >> 8) & 0xFF) as u8);
+        rgba.push((p & 0xFF) as u8);
+        rgba.push(255);
+    }
+    (rgba, w as u32, h as u32)
 }

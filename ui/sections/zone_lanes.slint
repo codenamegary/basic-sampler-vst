@@ -1,0 +1,198 @@
+import { Theme } from "../theme.slint";
+import { ZoneBarData } from "../types.slint";
+import { HardwareButton } from "../components/button.slint";
+
+export component ZoneLanes inherits Rectangle {
+    in property <[ZoneBarData]> zone-bars;
+    // 0 = default, 1 = ew-resize (bar edge), 2 = grab (bar body), 3 = grabbing (moving body)
+    in property <int> cursor-mode: 0;
+
+    callback octave-down();
+    callback octave-up();
+    callback zone-pointer-hover(float, float, float, float);
+    callback zone-pointer-leave();
+    callback zone-pointer-down(float, float, float, float);
+    callback zone-pointer-move(float);
+    callback zone-pointer-up(float, float, float, float);
+
+    height: 98px;
+    background: transparent;
+
+    // Top engraved groove separating upper deck from keybed section
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.groove-dark;
+    }
+    Rectangle {
+        y: 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.groove-light;
+    }
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 8px;
+        padding-bottom: 6px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            height: 22px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Text {
+                    text: "Key zones";
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.ink-primary;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "Drag edges to resize, drag bar to move, Shift + key sets root";
+                    font-family: Theme.font-mono;
+                    font-size: 9.5px;
+                    color: Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                HardwareButton {
+                    label: "Oct -";
+                    compact: true;
+                    height: 22px;
+                    clicked => {
+                        root.octave-down();
+                    }
+                }
+
+                HardwareButton {
+                    label: "Oct +";
+                    compact: true;
+                    height: 22px;
+                    clicked => {
+                        root.octave-up();
+                    }
+                }
+            }
+        }
+
+        // Recessed zone lane track
+        rail := Rectangle {
+            vertical-stretch: 1;
+            border-radius: 5px;
+            background: Theme.well-bg;
+            border-width: 1px;
+            border-color: Theme.well-border;
+            clip: true;
+
+            for bar in root.zone-bars: Rectangle {
+                property <length> row-h: Math.min(22px, (rail.height - 8px) / Math.max(1, bar.row-count));
+                x: Math.clamp(bar.x-norm * rail.width, 2px, rail.width - 20px);
+                y: 4px + bar.row * row-h + 1px;
+                width: Math.max(22px, Math.min(rail.width - self.x - 2px, bar.w-norm * rail.width));
+                height: Math.max(13px, row-h - 2px);
+                border-radius: 4px;
+                background: bar.accent;
+                opacity: bar.selected ? 0.96 : 0.72;
+                border-width: bar.selected ? 1.5px : 1px;
+                border-color: bar.selected ? Theme.ink-primary : #00000028;
+
+                // Subtle top highlight
+                Rectangle {
+                    x: 2px;
+                    y: 1px;
+                    width: parent.width - 4px;
+                    height: 1px;
+                    background: #FFFFFF66;
+                }
+
+                // Subtle left and right resize grip ticks
+                Rectangle {
+                    x: 4px;
+                    y: (parent.height - 8px) / 2;
+                    width: 1.5px;
+                    height: 8px;
+                    border-radius: 1px;
+                    background: #191B2044;
+                }
+                Rectangle {
+                    x: parent.width - 5.5px;
+                    y: (parent.height - 8px) / 2;
+                    width: 1.5px;
+                    height: 8px;
+                    border-radius: 1px;
+                    background: #191B2044;
+                }
+
+                // Root note marker tick inside bar
+                if bar.root-norm >= 0.0 && bar.root-norm <= 1.0: Rectangle {
+                    x: Math.clamp(bar.root-norm * parent.width - 2px, 8px, parent.width - 10px);
+                    y: (parent.height - 8px) / 2;
+                    width: 4px;
+                    height: 8px;
+                    border-radius: 2px;
+                    background: #FFFFFFE8;
+                }
+
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: bar.label;
+                    font-family: Theme.font-sans;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: #191B20;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Single rail-level TouchArea so updating zone-bars never destroys the active drag grab
+            rail-touch := TouchArea {
+                mouse-cursor: root.cursor-mode == 1 ? ew-resize
+                    : (root.cursor-mode == 2 ? grab
+                        : (root.cursor-mode == 3 ? grabbing : default));
+
+                changed has-hover => {
+                    if (!self.has-hover && !self.pressed) {
+                        root.zone-pointer-leave();
+                    }
+                }
+
+                pointer-event(event) => {
+                    let rw = Math.max(1.0, rail.width / 1px);
+                    let rh = Math.max(1.0, rail.height / 1px);
+                    let nx = Math.clamp((self.mouse-x / 1px) / rw, 0.0, 1.0);
+                    let y-px = self.mouse-y / 1px;
+
+                    if (event.kind == PointerEventKind.move) {
+                        if (self.pressed) {
+                            root.zone-pointer-move(nx);
+                        } else {
+                            root.zone-pointer-hover(nx, y-px, rw, rh);
+                        }
+                    } else if (event.button == PointerEventButton.left) {
+                        if (event.kind == PointerEventKind.down) {
+                            root.zone-pointer-down(nx, y-px, rw, rh);
+                        } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                            root.zone-pointer-up(nx, y-px, rw, rh);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
