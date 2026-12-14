@@ -72,6 +72,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -92,10 +97,10 @@ jobs:
           components: clippy
           targets: x86_64-pc-windows-gnu
 
-      - name: Install MinGW cross-compiler
+      - name: Install MinGW cross-compiler and host fontconfig
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
+          sudo apt-get install -y gcc-mingw-w64-x86-64 libfontconfig1-dev
 
       - name: Run Windows Clippy
         run: cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
@@ -110,6 +115,11 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
 
       - name: Build Linux VST3 bundle
         run: ./build-linux.sh

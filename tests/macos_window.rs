@@ -429,28 +429,33 @@ mod macos_test {
                 )
             };
 
-            // Topbar corner should match dark chassis (COLOR_CHASSIS = 0x212328).
+            // Topbar corner should match the satin-white hardware faceplate.
             let (tr, tg, tb) = sample_rgb(4, 4);
             assert!(
-                (0x18..=0x30).contains(&tr)
-                    && (0x1A..=0x32).contains(&tg)
-                    && (0x1E..=0x38).contains(&tb),
-                "expected dark chassis at top-left (4,4), got rgb=({tr},{tg},{tb})"
+                tr > 220 && tg > 220 && tb > 220,
+                "expected satin-white header at top-left (4,4), got rgb=({tr},{tg},{tb})"
             );
 
-            // Bottom piano white key area should be bright (proves view is right-side-up).
-            let (br, bg, bb) = sample_rgb(40, 620);
+            // Upper OLED waveform screen should be dark charcoal (proves view is right-side-up).
+            let (wr, wg, wb) = sample_rgb(520, 120);
+            assert!(
+                wr < 60 && wg < 60 && wb < 70,
+                "expected dark OLED waveform screen at (520,120), got rgb=({wr},{wg},{wb})"
+            );
+
+            // Bottom piano white key area should be bright ivory.
+            let (br, bg, bb) = sample_rgb(40, 600);
             assert!(
                 br > 200 && bg > 200 && bb > 200,
-                "expected bright piano key at bottom (40,620), got rgb=({br},{bg},{bb})"
+                "expected bright piano key at bottom (40,600), got rgb=({br},{bg},{bb})"
             );
 
-            // Count warm orange pixels (Pad 1 accent 0xE59A3C) to verify Red and Blue are not swapped.
+            // Count warm orange pixels (Pad 1 accent 0xE68A3E) to verify Red and Blue are not swapped.
             let mut orange_pixels = 0usize;
             for vy in (0..640).step_by(4) {
                 for vx in (0..1020).step_by(4) {
                     let (r, g, b) = sample_rgb(vx, vy);
-                    if r > 200 && (120..=180).contains(&g) && b < 90 {
+                    if r > 200 && (115..=175).contains(&g) && b < 90 {
                         orange_pixels += 1;
                     }
                 }

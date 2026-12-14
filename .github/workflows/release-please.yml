@@ -52,10 +52,10 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
-      - name: Install MinGW cross-compiler
+      - name: Install MinGW cross-compiler and host fontconfig
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
+          sudo apt-get install -y gcc-mingw-w64-x86-64 libfontconfig1-dev
 
       - name: Run tests
         run: cargo test
@@ -111,6 +111,11 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
 
       - name: Run tests
         run: cargo test

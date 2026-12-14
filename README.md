@@ -20,7 +20,7 @@ No JUCE. No Steinberg VST3 C++ SDK. No `nih-plug`. Every COM vtable, RIFF/WAVE d
 ## Platform support
 
 - **Windows (`x86_64`)**: Full VST3 instrument and native Win32 child window GUI.
-- **Linux (`x86_64`)**: Full VST3 instrument and native X11 child window GUI (`X11EmbedWindowID`, VST3 `IRunLoop`, XDND drag-and-drop, and `zenity`/`kdialog` file picker). Loads `libX11.so.6` at runtime so builds need no `-dev` packages.
+- **Linux (`x86_64`)**: Full VST3 instrument and native X11 child window GUI (`X11EmbedWindowID`, VST3 `IRunLoop`, XDND drag-and-drop, and `zenity`/`kdialog` file picker). Loads `libX11.so.6` at runtime (builds need `libfontconfig1-dev` for Slint font discovery).
 - **macOS (`arm64` + `x86_64` universal)**: Full VST3 instrument and native `NSView` child view GUI (CoreGraphics blitting, `NSTimer`, `NSOpenPanel` WAV picker, and `NSPasteboardTypeFileURL` drag-and-drop). Ad-hoc signed universal bundle.
 
 ## Building and testing
