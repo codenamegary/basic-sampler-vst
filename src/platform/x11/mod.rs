@@ -598,16 +598,17 @@ impl NativeWindow {
         }
         let x11 = X11Lib::get()?;
 
+        let w = width.max(1);
+        let h = height.max(1);
+        let uw = u32::try_from(w).unwrap_or(1);
+        let uh = u32::try_from(h).unwrap_or(1);
+        let surface = ViewSurface::new(w, h, bridge)?;
+
         // SAFETY: Passing null opens the default `DISPLAY` connection.
         let display = unsafe { (x11.open_display)(ptr::null()) };
         if display.is_null() {
             return None;
         }
-
-        let w = width.max(1);
-        let h = height.max(1);
-        let uw = u32::try_from(w).unwrap_or(1);
-        let uh = u32::try_from(h).unwrap_or(1);
 
         let mut parent_attrs = XWindowAttributes::default();
         // SAFETY: `display` is live and `parent_window` is the host X11 parent window.
@@ -731,7 +732,7 @@ impl NativeWindow {
             red_mask,
             green_mask,
             blue_mask,
-            surface: ViewSurface::new(w, h, bridge),
+            surface,
             pixel_scratch: Vec::new(),
             ctrl_down: false,
             atoms,

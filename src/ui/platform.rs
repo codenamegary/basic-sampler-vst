@@ -1,4 +1,4 @@
-//! Process-wide Slint software `Platform` adapter and `0x00RRGGBB` `TargetPixel` type.
+//! Per-thread Slint software `Platform` adapter and `0x00RRGGBB` `TargetPixel` type.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -60,12 +60,13 @@ impl Platform for SamplerSlintPlatform {
 }
 
 /// Installs the headless software Slint platform once per UI thread.
-///
-/// If another backend (such as `winit` in the standalone preview binary) is already
-/// installed on this thread, the `AlreadySet` error is ignored cleanly.
 pub(super) fn ensure_software_platform() {
     PLATFORM_INSTALLED.with(|installed| {
         if !installed.get() {
+            // INTENTIONAL: `set_platform` only returns `SetPlatformError::AlreadySet` if
+            // another backend (such as `winit` in the preview binary or another plugin)
+            // already registered a platform on this thread. `ViewSurface::new` handles the
+            // resulting missing software adapter by returning `None`.
             let _ = slint::platform::set_platform(Box::new(SamplerSlintPlatform {
                 start: Instant::now(),
             }));

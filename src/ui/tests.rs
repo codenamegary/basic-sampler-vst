@@ -3,7 +3,8 @@ use super::*;
 #[test]
 fn slint_surface_renders_resizes_and_handles_file_loads() {
     let bridge = Arc::new(SharedAudioBridge::new());
-    let mut surface = ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge));
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
     let (pixels, w, h) = surface.present_pixels();
     assert_eq!((w, h), (VIEW_WIDTH, VIEW_HEIGHT));
     assert_eq!(pixels.len(), (VIEW_WIDTH * VIEW_HEIGHT) as usize);
@@ -22,13 +23,20 @@ fn slint_surface_renders_resizes_and_handles_file_loads() {
     let (pixels, w, h) = surface.present_pixels();
     assert_eq!((w, h), (840, 560));
     assert_eq!(pixels.len(), 840 * 560);
+
+    // Extreme host dimensions clamp cleanly without overflowing pixel allocation.
+    surface.resize(0, -100);
+    let (pixels, w, h) = surface.present_pixels();
+    assert_eq!((w, h), (1, 1));
+    assert_eq!(pixels.len(), 1);
 }
 
 #[test]
 fn slint_ctrl_hold_recording_commits_sidechain_audio_onto_pad() {
     let bridge = Arc::new(SharedAudioBridge::new());
     bridge.set_sample_rate(48_000.0);
-    let mut surface = ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge));
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
 
     // Ctrl+press Pad 2 (row 0, col 1 inside left pad bank) starts recording.
     let down = surface.on_mouse_down(220, 125, true, false);
@@ -58,7 +66,8 @@ fn slint_ctrl_hold_recording_commits_sidechain_audio_onto_pad() {
 #[test]
 fn slint_zone_bar_edge_resize_and_body_move_work() {
     let bridge = Arc::new(SharedAudioBridge::new());
-    let mut surface = ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge));
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
     let _ = surface.present_pixels();
 
     // Row 0 zone bar spans y ~= 441..460, x ~= 21..764 on 1020x640.

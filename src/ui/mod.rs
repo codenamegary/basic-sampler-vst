@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::bridge::SharedAudioBridge;
 use crate::sampler::{NUM_PADS, PadConfig, PadState};
@@ -62,6 +62,29 @@ enum ZoneDragMode {
     Move,
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ZoneCursorMode {
+    Default = 0,
+    Resize = 1,
+    Grab = 2,
+    Grabbing = 3,
+}
+
+impl ZoneCursorMode {
+    const fn as_i32(self) -> i32 {
+        self as i32
+    }
+
+    const fn from_hover(hit: Option<(usize, ZoneDragMode)>) -> Self {
+        match hit {
+            None => Self::Default,
+            Some((_, ZoneDragMode::Left | ZoneDragMode::Right)) => Self::Resize,
+            Some((_, ZoneDragMode::Move)) => Self::Grab,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ZoneDragOrigin {
     pad_idx: usize,
@@ -85,7 +108,7 @@ pub(super) struct UiState {
     pressed_note: Option<i16>,
     active_adsr_handle: Option<AdsrHandle>,
     zone_drag: Option<ZoneDragOrigin>,
-    zone_cursor_mode: i32,
+    zone_cursor_mode: ZoneCursorMode,
     rec_left: Vec<f32>,
     rec_right: Vec<f32>,
     status_text: String,
@@ -113,7 +136,7 @@ impl UiState {
             pressed_note: None,
             active_adsr_handle: None,
             zone_drag: None,
-            zone_cursor_mode: 0,
+            zone_cursor_mode: ZoneCursorMode::Default,
             rec_left: Vec::new(),
             rec_right: Vec::new(),
             status_text: String::from("Ready"),
@@ -133,24 +156,19 @@ impl UiState {
     }
 
     fn sync_window(&mut self, win: &SamplerWindow) {
-        let pad_items: Vec<PadData> = self
-            .pads
-            .iter()
-            .enumerate()
-            .map(|(i, p)| PadData {
-                index: i as i32,
-                name: SharedString::from(p.name.as_str()),
-                accent: color_from_rgb(PAD_COLORS[i]),
-                loaded: p.buffer.is_some(),
-                muted: p.config.muted,
-                selected: i == self.selected_pad,
-                playing: self.playing_pad == Some(i),
-                recording: self.recording_pad == Some(i),
-                low_note_label: SharedString::from(note_name(p.config.low_note)),
-                high_note_label: SharedString::from(note_name(p.config.high_note)),
-            })
-            .collect();
-        self.pad_model.set_vec(pad_items);
+        if self.pad_model.row_count() == NUM_PADS {
+            for (i, p) in self.pads.iter().enumerate() {
+                self.pad_model.set_row_data(i, self.build_pad_data(i, p));
+            }
+        } else {
+            let pad_items: Vec<PadData> = self
+                .pads
+                .iter()
+                .enumerate()
+                .map(|(i, p)| self.build_pad_data(i, p))
+                .collect();
+            self.pad_model.set_vec(pad_items);
+        }
 
         let sel = &self.pads[self.selected_pad];
         let cfg = sel.config;
@@ -245,10 +263,25 @@ impl UiState {
         self.sync_zone_and_piano_models();
     }
 
-    fn set_zone_cursor_mode(&mut self, win: &SamplerWindow, mode: i32) {
+    fn build_pad_data(&self, idx: usize, p: &PadState) -> PadData {
+        PadData {
+            index: i32::try_from(idx).unwrap_or(0),
+            name: SharedString::from(p.name.as_str()),
+            accent: color_from_rgb(PAD_COLORS[idx]),
+            loaded: p.buffer.is_some(),
+            muted: p.config.muted,
+            selected: idx == self.selected_pad,
+            playing: self.playing_pad == Some(idx),
+            recording: self.recording_pad == Some(idx),
+            low_note_label: SharedString::from(note_name(p.config.low_note)),
+            high_note_label: SharedString::from(note_name(p.config.high_note)),
+        }
+    }
+
+    fn set_zone_cursor_mode(&mut self, win: &SamplerWindow, mode: ZoneCursorMode) {
         if self.zone_cursor_mode != mode {
             self.zone_cursor_mode = mode;
-            win.set_zone_cursor_mode(mode);
+            win.set_zone_cursor_mode(mode.as_i32());
         }
     }
 
@@ -306,17 +339,17 @@ impl UiState {
     fn sync_zone_and_piano_models(&self) {
         let base = self.view_base_note;
         let top = base + PIANO_NOTE_COUNT - 1;
-        let loaded_indices: Vec<usize> = self
-            .pads
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| p.buffer.is_some().then_some(i))
-            .collect();
-        let row_count = loaded_indices.len().max(1) as i32;
+        let loaded_count = self.pads.iter().filter(|p| p.buffer.is_some()).count();
+        let row_count = i32::try_from(loaded_count.max(1)).unwrap_or(1);
 
-        let mut zones = Vec::with_capacity(loaded_indices.len());
-        for (row, &pad_idx) in loaded_indices.iter().enumerate() {
-            let pad = &self.pads[pad_idx];
+        let mut zones = Vec::with_capacity(loaded_count);
+        let mut row = 0usize;
+        for (pad_idx, pad) in self.pads.iter().enumerate() {
+            if pad.buffer.is_none() {
+                continue;
+            }
+            let cur_row = row;
+            row += 1;
             let cfg = pad.config;
             if cfg.high_note < base || cfg.low_note > top {
                 continue;
@@ -337,21 +370,33 @@ impl UiState {
             };
 
             zones.push(ZoneBarData {
-                pad_index: pad_idx as i32,
+                pad_index: i32::try_from(pad_idx).unwrap_or(0),
                 label: SharedString::from(format!("{}: {}", pad_idx + 1, pad.name)),
                 accent: color_from_rgb(PAD_COLORS[pad_idx]),
                 selected: pad_idx == self.selected_pad,
                 x_norm,
                 w_norm,
                 root_norm,
-                row: row as i32,
+                row: i32::try_from(cur_row).unwrap_or(0),
                 row_count,
             });
         }
-        self.zone_model.set_vec(zones);
+        if self.zone_model.row_count() == zones.len() {
+            for (i, bar) in zones.into_iter().enumerate() {
+                self.zone_model.set_row_data(i, bar);
+            }
+        } else {
+            self.zone_model.set_vec(zones);
+        }
 
         let sel_cfg = self.pads[self.selected_pad].config;
-        let mut keys = Vec::with_capacity(PIANO_NOTE_COUNT as usize);
+        let piano_len = usize::try_from(PIANO_NOTE_COUNT).unwrap_or(49);
+        let in_place = self.piano_model.row_count() == piano_len;
+        let mut keys = if in_place {
+            Vec::new()
+        } else {
+            Vec::with_capacity(piano_len)
+        };
         for offset in 0..PIANO_NOTE_COUNT {
             let midi = base + offset;
             let (x_norm, w_norm) = key_norm_bounds(base, midi);
@@ -361,7 +406,7 @@ impl UiState {
             } else {
                 SharedString::default()
             };
-            keys.push(PianoKeyData {
+            let key = PianoKeyData {
                 midi_note: i32::from(midi),
                 is_black,
                 label,
@@ -370,9 +415,18 @@ impl UiState {
                 pressed: self.pressed_note == Some(midi),
                 in_zone: midi >= sel_cfg.low_note && midi <= sel_cfg.high_note,
                 is_root: midi == sel_cfg.root_note,
-            });
+            };
+            if in_place {
+                if let Ok(idx) = usize::try_from(offset) {
+                    self.piano_model.set_row_data(idx, key);
+                }
+            } else {
+                keys.push(key);
+            }
         }
-        self.piano_model.set_vec(keys);
+        if !in_place {
+            self.piano_model.set_vec(keys);
+        }
     }
 
     fn begin_recording(&mut self, pad_idx: usize) {
@@ -848,7 +902,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_step_low(move |delta| {
             let mut s = st.borrow_mut();
-            let d = delta as i16;
+            let d = i16::try_from(delta.clamp(-127, 127)).unwrap_or(0);
             s.update_selected_config(|c| {
                 c.low_note = (c.low_note + d).clamp(0, c.high_note);
             });
@@ -862,7 +916,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_step_root(move |delta| {
             let mut s = st.borrow_mut();
-            let d = delta as i16;
+            let d = i16::try_from(delta.clamp(-127, 127)).unwrap_or(0);
             s.update_selected_config(|c| {
                 c.root_note = (c.root_note + d).clamp(0, 127);
             });
@@ -876,7 +930,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_step_high(move |delta| {
             let mut s = st.borrow_mut();
-            let d = delta as i16;
+            let d = i16::try_from(delta.clamp(-127, 127)).unwrap_or(0);
             s.update_selected_config(|c| {
                 c.high_note = (c.high_note + d).clamp(c.low_note, 127);
             });
@@ -953,11 +1007,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_zone_pointer_hover(move |nx, y_px, rail_w, rail_h| {
             let mut s = st.borrow_mut();
-            let mode = match s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) {
-                None => 0,
-                Some((_, ZoneDragMode::Left | ZoneDragMode::Right)) => 1,
-                Some((_, ZoneDragMode::Move)) => 2,
-            };
+            let mode = ZoneCursorMode::from_hover(s.hit_test_zone_bar(nx, y_px, rail_w, rail_h));
             if let Some(w) = weak.upgrade() {
                 s.set_zone_cursor_mode(&w, mode);
             }
@@ -969,7 +1019,7 @@ pub(super) fn bind_window(
         window.on_zone_pointer_leave(move || {
             let mut s = st.borrow_mut();
             if let Some(w) = weak.upgrade() {
-                s.set_zone_cursor_mode(&w, 0);
+                s.set_zone_cursor_mode(&w, ZoneCursorMode::Default);
             }
         });
     }
@@ -981,7 +1031,7 @@ pub(super) fn bind_window(
             let Some((idx, mode)) = s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) else {
                 s.zone_drag = None;
                 if let Some(w) = weak.upgrade() {
-                    s.set_zone_cursor_mode(&w, 0);
+                    s.set_zone_cursor_mode(&w, ZoneCursorMode::Default);
                 }
                 return;
             };
@@ -1002,8 +1052,8 @@ pub(super) fn bind_window(
                 orig_root: cfg.root_note,
             });
             let cursor_mode = match mode {
-                ZoneDragMode::Left | ZoneDragMode::Right => 1,
-                ZoneDragMode::Move => 3,
+                ZoneDragMode::Left | ZoneDragMode::Right => ZoneCursorMode::Resize,
+                ZoneDragMode::Move => ZoneCursorMode::Grabbing,
             };
             if let Some(w) = weak.upgrade() {
                 s.set_zone_cursor_mode(&w, cursor_mode);
@@ -1077,11 +1127,8 @@ pub(super) fn bind_window(
         window.on_zone_pointer_up(move |nx, y_px, rail_w, rail_h| {
             let mut s = st.borrow_mut();
             let was_dragging = s.zone_drag.take().is_some();
-            let rest_cursor = match s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) {
-                None => 0,
-                Some((_, ZoneDragMode::Left | ZoneDragMode::Right)) => 1,
-                Some((_, ZoneDragMode::Move)) => 2,
-            };
+            let rest_cursor =
+                ZoneCursorMode::from_hover(s.hit_test_zone_bar(nx, y_px, rail_w, rail_h));
             if let Some(w) = weak.upgrade() {
                 s.set_zone_cursor_mode(&w, rest_cursor);
                 if was_dragging {
@@ -1216,12 +1263,14 @@ const fn is_black_key(midi: i16) -> bool {
     matches!(midi.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
 }
 
-fn white_key_index_from_base(base: i16, midi: i16) -> i32 {
+const fn white_key_index_from_base(base: i16, midi: i16) -> i32 {
     let mut count = 0;
-    for n in base..midi {
+    let mut n = base;
+    while n < midi {
         if !is_black_key(n) {
             count += 1;
         }
+        n += 1;
     }
     count
 }
@@ -1239,11 +1288,11 @@ fn key_norm_bounds(base: i16, midi: i16) -> (f32, f32) {
 
 /// Interactive desktop preview using Slint's winit + software backend.
 #[cfg(feature = "preview")]
-pub(crate) fn run_preview() {
+pub(crate) fn run_preview() -> Result<(), slint::PlatformError> {
     let bridge = Arc::new(SharedAudioBridge::new());
-    let window = SamplerWindow::new().expect("create Slint preview window");
+    let window = SamplerWindow::new()?;
     let _state = bind_window(&window, bridge);
-    window.run().expect("run Slint preview event loop");
+    window.run()
 }
 
 /// Renders one headless software frame of the sampler UI into RGBA bytes for visual inspection.
@@ -1252,13 +1301,15 @@ pub(crate) fn render_preview_rgba(
     width: i32,
     height: i32,
     ctrl_armed: bool,
-) -> (Vec<u8>, u32, u32) {
+) -> Option<(Vec<u8>, u32, u32)> {
     let bridge = Arc::new(SharedAudioBridge::new());
-    let mut surface = ViewSurface::new(width, height, bridge);
+    let mut surface = ViewSurface::new(width, height, bridge)?;
     if ctrl_armed {
         let _ = surface.on_mouse_move(220, 125, true);
     }
     let (pixels, w, h) = surface.present_pixels();
+    let uw = u32::try_from(w).ok()?;
+    let uh = u32::try_from(h).ok()?;
     let mut rgba = Vec::with_capacity(pixels.len() * 4);
     for &p in pixels {
         rgba.push(((p >> 16) & 0xFF) as u8);
@@ -1266,5 +1317,5 @@ pub(crate) fn render_preview_rgba(
         rgba.push((p & 0xFF) as u8);
         rgba.push(255);
     }
-    (rgba, w as u32, h as u32)
+    Some((rgba, uw, uh))
 }

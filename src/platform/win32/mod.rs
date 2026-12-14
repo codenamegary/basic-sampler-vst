@@ -49,7 +49,8 @@ impl NativeWindow {
         let h_instance = dll_hinstance();
         register_window_class(h_instance);
 
-        let surface_ptr = Box::into_raw(Box::new(ViewSurface::new(width, height, bridge)));
+        let surface = ViewSurface::new(width, height, bridge)?;
+        let surface_ptr = Box::into_raw(Box::new(surface));
 
         // SAFETY: `CLASS_NAME` is a registered UTF-16 null-terminated class name and
         // `parent` is a valid Win32 parent HWND provided by the VST3 host.

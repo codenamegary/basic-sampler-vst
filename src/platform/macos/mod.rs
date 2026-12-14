@@ -67,7 +67,8 @@ impl NativeWindow {
             return None;
         }
 
-        let surface_ptr = Box::into_raw(Box::new(ViewSurface::new(w, h, bridge)));
+        let surface = ViewSurface::new(w, h, bridge)?;
+        let surface_ptr = Box::into_raw(Box::new(surface));
         let frame = CGRect::new(0.0, 0.0, f64::from(w), f64::from(h));
 
         // SAFETY: `view_cls` is our registered `NSView` subclass; `alloc` + `initWithFrame:`

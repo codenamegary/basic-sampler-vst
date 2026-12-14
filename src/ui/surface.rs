@@ -12,6 +12,18 @@ use super::platform::{XrgbPixel, ensure_software_platform, take_last_created_win
 use super::{NUM_PADS, SamplerWindow, UiMouseResult, UiState, bind_window};
 use crate::bridge::SharedAudioBridge;
 
+/// Upper bound per dimension to prevent overflow or runaway allocation from hostile host rects.
+const MAX_SURFACE_DIM: i32 = 8192;
+
+fn checked_pixel_count(width: i32, height: i32) -> Option<(i32, i32, usize)> {
+    let w = width.clamp(1, MAX_SURFACE_DIM);
+    let h = height.clamp(1, MAX_SURFACE_DIM);
+    let uw = usize::try_from(w).ok()?;
+    let uh = usize::try_from(h).ok()?;
+    let count = uw.checked_mul(uh)?;
+    Some((w, h, count))
+}
+
 /// Shared Slint UI + software pixel surface used by OS window backends (Win32, X11, macOS).
 pub(crate) struct ViewSurface {
     window: SamplerWindow,
@@ -26,23 +38,21 @@ pub(crate) struct ViewSurface {
 }
 
 impl ViewSurface {
+    /// Creates a new Slint software surface, returning `None` if initialization fails.
     #[must_use]
-    pub(crate) fn new(width: i32, height: i32, bridge: Arc<SharedAudioBridge>) -> Self {
+    pub(crate) fn new(width: i32, height: i32, bridge: Arc<SharedAudioBridge>) -> Option<Self> {
         ensure_software_platform();
 
-        let w = width.max(1);
-        let h = height.max(1);
-        let window = SamplerWindow::new().expect("create Slint SamplerWindow");
-        let adapter = take_last_created_window()
-            .expect("SamplerSlintPlatform must create a MinimalSoftwareWindow");
+        let (w, h, pixel_count) = checked_pixel_count(width, height)?;
+        let window = SamplerWindow::new().ok()?;
+        let adapter = take_last_created_window()?;
 
         adapter.set_size(PhysicalSize::new(
-            u32::try_from(w).unwrap_or(1),
-            u32::try_from(h).unwrap_or(1),
+            u32::try_from(w).ok()?,
+            u32::try_from(h).ok()?,
         ));
         let state = bind_window(&window, bridge);
 
-        let pixel_count = usize::try_from(w).unwrap_or(1) * usize::try_from(h).unwrap_or(1);
         let mut surface = Self {
             window,
             adapter,
@@ -55,19 +65,19 @@ impl ViewSurface {
             dirty: true,
         };
         surface.render_now();
-        surface
+        Some(surface)
     }
 
     pub(crate) fn resize(&mut self, width: i32, height: i32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let Some((w, h, pixel_count)) = checked_pixel_count(width, height) else {
+            return;
+        };
+        let (Ok(uw), Ok(uh)) = (u32::try_from(w), u32::try_from(h)) else {
+            return;
+        };
         self.width = w;
         self.height = h;
-        self.adapter.set_size(PhysicalSize::new(
-            u32::try_from(w).unwrap_or(1),
-            u32::try_from(h).unwrap_or(1),
-        ));
-        let pixel_count = usize::try_from(w).unwrap_or(1) * usize::try_from(h).unwrap_or(1);
+        self.adapter.set_size(PhysicalSize::new(uw, uh));
         self.xrgb_buf.resize(pixel_count, XrgbPixel(0));
         self.pixels.resize(pixel_count, 0);
         self.dirty = true;
@@ -186,7 +196,9 @@ impl ViewSurface {
     }
 
     fn render_now(&mut self) {
-        let stride = usize::try_from(self.width).unwrap_or(1);
+        let Ok(stride) = usize::try_from(self.width) else {
+            return;
+        };
         let redrawn = self.adapter.draw_if_needed(|renderer| {
             renderer.render(&mut self.xrgb_buf, stride);
         });

@@ -10,14 +10,25 @@ mod wav;
 use std::ffi::c_void;
 
 /// Runs the interactive desktop preview window wired to the sampler UI controller.
+///
+/// # Errors
+///
+/// Returns an error if the Slint platform fails to create or run the preview window.
 #[cfg(feature = "preview")]
-pub fn run_preview() {
-    ui::run_preview();
+pub fn run_preview() -> Result<(), Box<dyn std::error::Error>> {
+    ui::run_preview().map_err(Into::into)
 }
 
 /// Renders one headless software frame of the sampler UI into a raw RGBA buffer.
+///
+/// Returns `None` if the software UI surface cannot be initialized.
 #[cfg(feature = "preview")]
-pub fn render_preview_rgba(width: i32, height: i32, ctrl_armed: bool) -> (Vec<u8>, u32, u32) {
+#[must_use]
+pub fn render_preview_rgba(
+    width: i32,
+    height: i32,
+    ctrl_armed: bool,
+) -> Option<(Vec<u8>, u32, u32)> {
     ui::render_preview_rgba(width, height, ctrl_armed)
 }
 

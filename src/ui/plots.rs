@@ -10,6 +10,7 @@ pub(super) const WAVEFORM_IMG_H: u32 = 94;
 pub(super) const ADSR_IMG_W: u32 = 316;
 pub(super) const ADSR_IMG_H: u32 = 66;
 
+const WAVEFORM_COLS: usize = WAVEFORM_IMG_W as usize;
 const BG_R: f32 = 26.0;
 const BG_G: f32 = 29.0;
 const BG_B: f32 = 34.0;
@@ -26,7 +27,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 #[inline]
-fn rgb_parts(rgb: u32) -> (f32, f32, f32) {
+const fn rgb_parts(rgb: u32) -> (f32, f32, f32) {
     (
         ((rgb >> 16) & 0xFF) as f32,
         ((rgb >> 8) & 0xFF) as f32,
@@ -44,43 +45,46 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 pub(super) fn render_waveform_image(sample: Option<&SampleBuffer>, accent_rgb: u32) -> Image {
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(WAVEFORM_IMG_W, WAVEFORM_IMG_H);
     let pixels = buf.make_mut_slice();
-    let w = WAVEFORM_IMG_W as usize;
+    let w = WAVEFORM_COLS;
     let h = WAVEFORM_IMG_H as usize;
     let mid = h as f32 * 0.5;
     let (ar, ag, ab) = rgb_parts(accent_rgb);
 
-    // Precompute min/max amplitude per column
-    let mut col_amps = vec![0.0f32; w];
+    // Precompute max amplitude per column on the stack (no heap allocation).
+    let mut col_amps = [0.0f32; WAVEFORM_COLS];
     if let Some(sb) = sample {
         let peaks = &sb.peaks;
-        if !peaks.is_empty() {
+        if let Some(&last_peak) = peaks.last() {
             for (x, amp) in col_amps.iter_mut().enumerate() {
-                let idx = (x * peaks.len()) / w.max(1);
-                let (min_v, max_v) = peaks[idx.min(peaks.len() - 1)];
+                let idx = (x * peaks.len()) / w;
+                let (min_v, max_v) = peaks.get(idx).copied().unwrap_or(last_peak);
                 *amp = min_v.abs().max(max_v.abs()).clamp(0.0, 1.0);
             }
         }
     }
 
-    for y in 0..h {
-        for x in 0..w {
+    for (y, row) in pixels.chunks_exact_mut(w).enumerate() {
+        let is_mid = y == h / 2;
+        let is_dash = y % 4 < 2;
+        let dy = (y as f32 - mid).abs();
+
+        for (x, (px, &col_amp)) in row.iter_mut().zip(&col_amps).enumerate() {
             let mut r = BG_R;
             let mut g = BG_G;
             let mut b = BG_B;
 
-            if y == h / 2 {
+            if is_mid {
                 r = 44.0;
                 g = 48.0;
                 b = 56.0;
-            } else if x % 80 == 0 && y % 4 < 2 {
+            } else if x % 80 == 0 && is_dash {
                 r = 36.0;
                 g = 40.0;
                 b = 46.0;
             }
 
-            let amp_px = col_amps[x] * (mid - 7.0);
+            let amp_px = col_amp * (mid - 7.0);
             if amp_px > 0.2 {
-                let dy = (y as f32 - mid).abs();
                 let cov = 1.0 - smoothstep(amp_px - 0.8, amp_px + 0.8, dy);
                 if cov > 0.001 {
                     let core = 1.0 - smoothstep(amp_px * 0.45, amp_px, dy);
@@ -91,7 +95,7 @@ pub(super) fn render_waveform_image(sample: Option<&SampleBuffer>, accent_rgb: u
                 }
             }
 
-            pixels[y * w + x] = Rgba8Pixel::new(r as u8, g as u8, b as u8, 255);
+            *px = Rgba8Pixel::new(r as u8, g as u8, b as u8, 255);
         }
     }
 
@@ -103,39 +107,41 @@ pub(super) fn render_waveform_image(sample: Option<&SampleBuffer>, accent_rgb: u
 pub(super) fn render_recording_waveform_image(left: &[f32], right: &[f32]) -> Image {
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(WAVEFORM_IMG_W, WAVEFORM_IMG_H);
     let pixels = buf.make_mut_slice();
-    let w = WAVEFORM_IMG_W as usize;
+    let w = WAVEFORM_COLS;
     let h = WAVEFORM_IMG_H as usize;
     let mid = h as f32 * 0.5;
     let n = left.len().min(right.len());
 
-    let mut col_amps = vec![0.0f32; w];
+    let mut col_amps = [0.0f32; WAVEFORM_COLS];
     if n > 0 {
         for (x, amp) in col_amps.iter_mut().enumerate() {
             let start = (x * n) / w;
             let end = (((x + 1) * n) / w).max(start + 1).min(n);
-            let mut peak = 0.0f32;
-            for i in start..end {
-                peak = peak.max(left[i].abs()).max(right[i].abs());
-            }
+            let peak = left[start..end]
+                .iter()
+                .zip(&right[start..end])
+                .fold(0.0f32, |acc, (&l, &r)| acc.max(l.abs()).max(r.abs()));
             *amp = peak.clamp(0.0, 1.0);
         }
     }
 
-    for y in 0..h {
-        for x in 0..w {
+    for (y, row) in pixels.chunks_exact_mut(w).enumerate() {
+        let is_mid = y == h / 2;
+        let dy = (y as f32 - mid).abs();
+
+        for (px, &col_amp) in row.iter_mut().zip(&col_amps) {
             let mut r = BG_R + 4.0;
             let mut g = BG_G;
             let mut b = BG_B;
 
-            if y == h / 2 {
+            if is_mid {
                 r = 66.0;
                 g = 36.0;
                 b = 38.0;
             }
 
-            let amp_px = col_amps[x] * (mid - 7.0);
+            let amp_px = col_amp * (mid - 7.0);
             if amp_px > 0.2 {
-                let dy = (y as f32 - mid).abs();
                 let cov = 1.0 - smoothstep(amp_px - 0.8, amp_px + 0.8, dy);
                 if cov > 0.001 {
                     r = lerp(r, 255.0, cov);
@@ -144,7 +150,7 @@ pub(super) fn render_recording_waveform_image(left: &[f32], right: &[f32]) -> Im
                 }
             }
 
-            pixels[y * w + x] = Rgba8Pixel::new(r as u8, g as u8, b as u8, 255);
+            *px = Rgba8Pixel::new(r as u8, g as u8, b as u8, 255);
         }
     }
 
@@ -201,17 +207,20 @@ pub(super) fn render_adsr_image(cfg: PadConfig, accent_rgb: u32) -> Image {
     let norm = adsr_points_norm(cfg);
     let pts: [(f32, f32); 5] = norm.map(|(x, y)| (x * wf, y * hf));
     let base_y = pts[0].1;
+    let env_h = (base_y - pts[1].1).max(1.0);
 
-    for y in 0..h {
-        for x in 0..w {
+    for (y, row) in pixels.chunks_exact_mut(w).enumerate() {
+        let fy = y as f32 + 0.5;
+        let is_grid = y == h / 2 || y == h - 9;
+
+        for (x, px) in row.iter_mut().enumerate() {
             let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
             let mut r = BG_R;
             let mut g = BG_G;
             let mut b = BG_B;
 
             // Subtle horizontal reference grid
-            if y == h / 2 || y == h - 9 {
+            if is_grid {
                 r = 36.0;
                 g = 40.0;
                 b = 46.0;
@@ -229,8 +238,7 @@ pub(super) fn render_adsr_image(cfg: PadConfig, accent_rgb: u32) -> Image {
                     }
                 }
                 if fy >= curve_y && fy <= base_y {
-                    let fade =
-                        0.24 * (1.0 - ((fy - curve_y) / (base_y - pts[1].1).max(1.0)) * 0.55);
+                    let fade = 0.24 * (1.0 - ((fy - curve_y) / env_h) * 0.55);
                     r = lerp(r, ar, fade);
                     g = lerp(g, ag, fade);
                     b = lerp(b, ab, fade);
@@ -266,7 +274,7 @@ pub(super) fn render_adsr_image(cfg: PadConfig, accent_rgb: u32) -> Image {
                 }
             }
 
-            pixels[y * w + x] = Rgba8Pixel::new(r as u8, g as u8, b as u8, 255);
+            *px = Rgba8Pixel::new(r as u8, g as u8, b as u8, 255);
         }
     }
 
