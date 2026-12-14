@@ -38,6 +38,18 @@ cargo test
 Preview the Slint UI in a standalone desktop window without loading a DAW:
 
 ```bash
+./build-preview.sh
+```
+
+Pass `--debug` for faster rebuilds while editing `ui/*.slint` files:
+
+```bash
+./build-preview.sh --debug
+```
+
+Or run `cargo` directly:
+
+```bash
 SLINT_BACKEND=winit-software cargo run --release --bin preview --features preview
 ```
 
@@ -90,6 +102,7 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Sampler.vst3
 ├── LICENSE                  # MIT license
 ├── build-linux.sh           # Builds and bundles Linux dist/Sampler.vst3
 ├── build-macos.sh           # Builds universal macOS dist/Sampler.vst3
+├── build-preview.sh         # Builds and runs the standalone Slint UI preview
 ├── build-win.sh             # Cross-compiles and bundles Windows dist/Sampler.vst3
 ├── screenshot.png           # Default UI screenshot
 ├── screenshot-rec-armed.png # Record-armed pad state screenshot
