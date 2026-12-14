@@ -73,6 +73,9 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Linux build dependencies
         run: |
@@ -100,6 +103,9 @@ jobs:
           targets: x86_64-pc-windows-gnu
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-vst3
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install MinGW cross-compiler and host fontconfig
         run: |
@@ -121,6 +127,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-vst3
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Linux build dependencies
         run: |
@@ -150,6 +159,9 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-vst3
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run macOS Clippy
         run: |
