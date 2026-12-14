@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.5.0...v0.6.0) (2026-12-14)
+
+
+### Features
+
+* **ui:** replace framebuffer UI with custom Slint hardware design system ([#8](https://github.com/codenamegary/basic-sampler-vst/issues/8)) ([8a726b5](https://github.com/codenamegary/basic-sampler-vst/commit/8a726b59694795bacf6704c7acd7ad0b348302df))
+
+
+### Continuous Integration
+
+* share rust-cache keys across workflows and save only on main ([#10](https://github.com/codenamegary/basic-sampler-vst/issues/10)) ([d464bc4](https://github.com/codenamegary/basic-sampler-vst/commit/d464bc4eafa9c78f8e356054d13331cbdd04ee27))
+
 ## [0.5.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.4.0...v0.5.0) (2026-12-13)
 
 
