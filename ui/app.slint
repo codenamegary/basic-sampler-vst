@@ -1,0 +1,292 @@
+import "./assets/fonts/LiberationSans-Regular.ttf";
+import "./assets/fonts/LiberationSans-Bold.ttf";
+import "./assets/fonts/LiberationMono-Regular.ttf";
+
+import { Theme } from "./theme.slint";
+import { PadData, ZoneBarData, PianoKeyData } from "./types.slint";
+import { TopBar } from "./sections/top_bar.slint";
+import { PadBank } from "./sections/pad_bank.slint";
+import { Inspector } from "./sections/inspector.slint";
+import { ZoneLanes } from "./sections/zone_lanes.slint";
+import { PianoKeyboard } from "./sections/piano.slint";
+
+export { PadData, ZoneBarData, PianoKeyData }
+
+export component SamplerWindow inherits Window {
+    title: "Sampler";
+    preferred-width: 1020px;
+    preferred-height: 640px;
+    min-width: 820px;
+    min-height: 540px;
+    default-font-family: Theme.font-sans;
+    background: @linear-gradient(180deg, Theme.chassis-top 0%, Theme.chassis-bottom 100%);
+
+    // Global UI state (with live defaults so standalone slint-viewer renders cleanly)
+    in-out property <string> status-text: "Ready";
+    in-out property <bool> ctrl-armed: false;
+    in-out property <bool> recording: false;
+    in-out property <bool> auditioning: false;
+
+    in-out property <[PadData]> pads: [
+        { index: 0, name: "Warm Keys", accent: #E68A3E, loaded: true, muted: false, selected: true, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 1, name: "Pad 2", accent: #4B8FD6, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 2, name: "Pad 3", accent: #4FA678, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 3, name: "Pad 4", accent: #D95B52, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 4, name: "Pad 5", accent: #C9AC3E, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 5, name: "Pad 6", accent: #896FD4, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 6, name: "Pad 7", accent: #3D9E9B, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+        { index: 7, name: "Pad 8", accent: #CC6694, loaded: false, muted: false, selected: false, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
+    ];
+
+    in-out property <string> selected-pad-name: "Warm Keys";
+    in-out property <color> selected-pad-accent: #E68A3E;
+    in-out property <bool> selected-pad-loaded: true;
+
+    in-out property <image> waveform-image: @image-url("./assets/preview-waveform.png");
+    in-out property <image> adsr-image: @image-url("./assets/preview-adsr.png");
+
+    in-out property <float> trim-start: 0.0;
+    in-out property <float> trim-end: 1.0;
+
+    in-out property <float> attack-norm: 0.08;
+    in-out property <float> decay-norm: 0.25;
+    in-out property <float> sustain-norm: 0.75;
+    in-out property <float> release-norm: 0.28;
+    in-out property <float> level-norm: 0.85;
+    in-out property <float> pan-norm: 0.5;
+
+    in-out property <string> attack-text: "5 ms";
+    in-out property <string> decay-text: "180 ms";
+    in-out property <string> sustain-text: "75%";
+    in-out property <string> release-text: "220 ms";
+    in-out property <string> level-text: "85%";
+    in-out property <string> pan-text: "C";
+
+    in-out property <string> low-note-text: "C2";
+    in-out property <string> root-note-text: "C3";
+    in-out property <string> high-note-text: "C5";
+
+    in-out property <bool> pitch-track: true;
+    in-out property <bool> one-shot: false;
+    in-out property <bool> muted: false;
+
+    in-out property <[ZoneBarData]> zone-bars: [
+        { pad-index: 0, label: "1: Warm Keys", accent: #E68A3E, selected: true, x-norm: 0.0, w-norm: 0.75, root-norm: 0.33, row: 0, row-count: 1 },
+    ];
+    in-out property <int> zone-cursor-mode: 0;
+
+    in-out property <[PianoKeyData]> piano-keys: [
+        { midi-note: 36, is-black: false, label: "C2", x-norm: 0.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 38, is-black: false, label: "", x-norm: 1.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 40, is-black: false, label: "", x-norm: 2.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 41, is-black: false, label: "", x-norm: 3.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 43, is-black: false, label: "", x-norm: 4.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 45, is-black: false, label: "", x-norm: 5.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 47, is-black: false, label: "", x-norm: 6.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 48, is-black: false, label: "C3", x-norm: 7.0 / 29.0, w-norm: 1.0 / 29.0, pressed: false, in-zone: true, is-root: true },
+        { midi-note: 37, is-black: true, label: "", x-norm: 0.65 / 29.0, w-norm: 0.62 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 39, is-black: true, label: "", x-norm: 1.68 / 29.0, w-norm: 0.62 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 42, is-black: true, label: "", x-norm: 3.65 / 29.0, w-norm: 0.62 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 44, is-black: true, label: "", x-norm: 4.68 / 29.0, w-norm: 0.62 / 29.0, pressed: false, in-zone: true, is-root: false },
+        { midi-note: 46, is-black: true, label: "", x-norm: 5.71 / 29.0, w-norm: 0.62 / 29.0, pressed: false, in-zone: true, is-root: false },
+    ];
+
+    // Callbacks wired to Rust SharedAudioBridge
+    callback stop-all();
+    callback clear-all();
+    callback ctrl-modifier-changed(bool);
+    callback pad-pressed(int, bool);
+    callback pad-released(int);
+
+    callback rec-down();
+    callback rec-up();
+    callback load-clicked();
+    callback play-down();
+    callback play-up();
+    callback clear-pad();
+
+    callback trim-changed(bool, float);
+    callback adsr-screen-down(float, float);
+    callback adsr-screen-move(float, float);
+
+    callback attack-changed(float);
+    callback decay-changed(float);
+    callback sustain-changed(float);
+    callback release-changed(float);
+    callback level-changed(float);
+    callback pan-changed(float);
+
+    callback step-low(int);
+    callback step-root(int);
+    callback step-high(int);
+
+    callback pitch-toggled(bool);
+    callback oneshot-toggled(bool);
+    callback mute-toggled(bool);
+
+    callback octave-down();
+    callback octave-up();
+    callback zone-pointer-hover(float, float, float, float);
+    callback zone-pointer-leave();
+    callback zone-pointer-down(float, float, float, float);
+    callback zone-pointer-move(float);
+    callback zone-pointer-up(float, float, float, float);
+
+    callback piano-pointer-down(float, float, bool);
+    callback piano-pointer-move(float, float);
+    callback piano-pointer-up();
+
+    init => {
+        key-scope.focus();
+    }
+
+    // Subtle bead-blasted aluminum surface grain overlay across entire chassis
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("./assets/chassis-grain.png");
+        horizontal-tiling: repeat;
+        vertical-tiling: repeat;
+    }
+
+    key-scope := FocusScope {
+        width: parent.width;
+        height: parent.height;
+
+        changed has-focus => {
+            if (!self.has-focus && root.ctrl-armed) {
+                root.ctrl-armed = false;
+                root.ctrl-modifier-changed(false);
+            }
+        }
+
+        key-pressed(event) => {
+            if (event.text == Key.Control
+                || event.text == Key.ControlR
+                || event.text == Key.Meta
+                || event.text == Key.MetaR
+                || event.modifiers.control
+                || event.modifiers.meta) {
+                if (!root.ctrl-armed) {
+                    root.ctrl-armed = true;
+                    root.ctrl-modifier-changed(true);
+                }
+            }
+            reject
+        }
+
+        key-released(event) => {
+            if (event.text == Key.Control
+                || event.text == Key.ControlR
+                || event.text == Key.Meta
+                || event.text == Key.MetaR) {
+                if (root.ctrl-armed) {
+                    root.ctrl-armed = false;
+                    root.ctrl-modifier-changed(false);
+                }
+            } else if (root.ctrl-armed && !event.modifiers.control && !event.modifiers.meta) {
+                root.ctrl-armed = false;
+                root.ctrl-modifier-changed(false);
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            spacing: 0px;
+
+        TopBar {
+            status-text: root.status-text;
+            recording: root.recording;
+            stop-all => { root.stop-all(); }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            PadBank {
+                pads: root.pads;
+                ctrl-armed: root.ctrl-armed;
+                pad-pressed(idx, rec) => { root.pad-pressed(idx, rec); }
+                pad-released(idx) => { root.pad-released(idx); }
+                clear-all => { root.clear-all(); }
+            }
+
+            Inspector {
+                horizontal-stretch: 1;
+                pad-name: root.selected-pad-name;
+                pad-accent: root.selected-pad-accent;
+                pad-loaded: root.selected-pad-loaded;
+                recording: root.recording;
+                auditioning: root.auditioning;
+                waveform-image: root.waveform-image;
+                adsr-image: root.adsr-image;
+                trim-start <=> root.trim-start;
+                trim-end <=> root.trim-end;
+                attack-norm <=> root.attack-norm;
+                decay-norm <=> root.decay-norm;
+                sustain-norm <=> root.sustain-norm;
+                release-norm <=> root.release-norm;
+                level-norm <=> root.level-norm;
+                pan-norm <=> root.pan-norm;
+                attack-text: root.attack-text;
+                decay-text: root.decay-text;
+                sustain-text: root.sustain-text;
+                release-text: root.release-text;
+                level-text: root.level-text;
+                pan-text: root.pan-text;
+                low-note-text: root.low-note-text;
+                root-note-text: root.root-note-text;
+                high-note-text: root.high-note-text;
+                pitch-track <=> root.pitch-track;
+                one-shot <=> root.one-shot;
+                muted <=> root.muted;
+
+                rec-down => { root.rec-down(); }
+                rec-up => { root.rec-up(); }
+                load-clicked => { root.load-clicked(); }
+                play-down => { root.play-down(); }
+                play-up => { root.play-up(); }
+                clear-pad => { root.clear-pad(); }
+                trim-changed(is-end, v) => { root.trim-changed(is-end, v); }
+                adsr-screen-down(nx, ny) => { root.adsr-screen-down(nx, ny); }
+                adsr-screen-move(nx, ny) => { root.adsr-screen-move(nx, ny); }
+                attack-changed(v) => { root.attack-changed(v); }
+                decay-changed(v) => { root.decay-changed(v); }
+                sustain-changed(v) => { root.sustain-changed(v); }
+                release-changed(v) => { root.release-changed(v); }
+                level-changed(v) => { root.level-changed(v); }
+                pan-changed(v) => { root.pan-changed(v); }
+                step-low(d) => { root.step-low(d); }
+                step-root(d) => { root.step-root(d); }
+                step-high(d) => { root.step-high(d); }
+                pitch-toggled(on) => { root.pitch-toggled(on); }
+                oneshot-toggled(on) => { root.oneshot-toggled(on); }
+                mute-toggled(on) => { root.mute-toggled(on); }
+            }
+        }
+
+        ZoneLanes {
+            zone-bars: root.zone-bars;
+            cursor-mode: root.zone-cursor-mode;
+            octave-down => { root.octave-down(); }
+            octave-up => { root.octave-up(); }
+            zone-pointer-hover(nx, y-px, rw, rh) => { root.zone-pointer-hover(nx, y-px, rw, rh); }
+            zone-pointer-leave => { root.zone-pointer-leave(); }
+            zone-pointer-down(nx, y-px, rw, rh) => { root.zone-pointer-down(nx, y-px, rw, rh); }
+            zone-pointer-move(nx) => { root.zone-pointer-move(nx); }
+            zone-pointer-up(nx, y-px, rw, rh) => { root.zone-pointer-up(nx, y-px, rw, rh); }
+        }
+
+        PianoKeyboard {
+            keys: root.piano-keys;
+            zone-accent: root.selected-pad-accent;
+            pointer-down(nx, ny, sh) => { root.piano-pointer-down(nx, ny, sh); }
+            pointer-move(nx, ny) => { root.piano-pointer-move(nx, ny); }
+            pointer-up => { root.piano-pointer-up(); }
+        }
+        }
+    }
+}

@@ -1,0 +1,35 @@
+export struct PadData {
+    index: int,
+    name: string,
+    accent: color,
+    loaded: bool,
+    muted: bool,
+    selected: bool,
+    playing: bool,
+    recording: bool,
+    low-note-label: string,
+    high-note-label: string,
+}
+
+export struct ZoneBarData {
+    pad-index: int,
+    label: string,
+    accent: color,
+    selected: bool,
+    x-norm: float,
+    w-norm: float,
+    root-norm: float,
+    row: int,
+    row-count: int,
+}
+
+export struct PianoKeyData {
+    midi-note: int,
+    is-black: bool,
+    label: string,
+    x-norm: float,
+    w-norm: float,
+    pressed: bool,
+    in-zone: bool,
+    is-root: bool,
+}

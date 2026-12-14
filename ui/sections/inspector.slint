@@ -1,0 +1,488 @@
+import { Theme } from "../theme.slint";
+import { HardwareButton } from "../components/button.slint";
+import { HardwareToggle } from "../components/toggle.slint";
+import { HardwareKnob } from "../components/knob.slint";
+import { HardwareFader } from "../components/fader.slint";
+import { NoteStepper } from "../components/stepper.slint";
+import { InstrumentScreen } from "../components/screen.slint";
+
+export component Inspector inherits Rectangle {
+    in property <string> pad-name: "Warm Keys";
+    in property <color> pad-accent: #E68A3E;
+    in property <bool> pad-loaded: true;
+    in property <bool> recording: false;
+    in property <bool> auditioning: false;
+
+    in property <image> waveform-image: @image-url("../assets/preview-waveform.png");
+    in property <image> adsr-image: @image-url("../assets/preview-adsr.png");
+
+    in-out property <float> trim-start: 0.0;
+    in-out property <float> trim-end: 1.0;
+
+    in-out property <float> attack-norm: 0.08;
+    in-out property <float> decay-norm: 0.25;
+    in-out property <float> sustain-norm: 0.75;
+    in-out property <float> release-norm: 0.28;
+    in-out property <float> level-norm: 0.85;
+    in-out property <float> pan-norm: 0.5;
+
+    in property <string> attack-text: "5 ms";
+    in property <string> decay-text: "180 ms";
+    in property <string> sustain-text: "75%";
+    in property <string> release-text: "220 ms";
+    in property <string> level-text: "85%";
+    in property <string> pan-text: "C";
+
+    in property <string> low-note-text: "C2";
+    in property <string> root-note-text: "C3";
+    in property <string> high-note-text: "C5";
+
+    in-out property <bool> pitch-track: true;
+    in-out property <bool> one-shot: false;
+    in-out property <bool> muted: false;
+
+    callback rec-down();
+    callback rec-up();
+    callback load-clicked();
+    callback play-down();
+    callback play-up();
+    callback clear-pad();
+
+    callback trim-changed(bool, float);
+    callback adsr-screen-down(float, float);
+    callback adsr-screen-move(float, float);
+
+    callback attack-changed(float);
+    callback decay-changed(float);
+    callback sustain-changed(float);
+    callback release-changed(float);
+    callback level-changed(float);
+    callback pan-changed(float);
+
+    callback step-low(int);
+    callback step-root(int);
+    callback step-high(int);
+
+    callback pitch-toggled(bool);
+    callback oneshot-toggled(bool);
+    callback mute-toggled(bool);
+
+    property <bool> dragging-trim-end: false;
+    property <bool> dragging-trim: false;
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+
+        // Selected pad header + action buttons
+        HorizontalLayout {
+            height: 26px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 3px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.pad-accent;
+                    border-width: 1px;
+                    border-color: #00000024;
+                }
+
+                Text {
+                    text: root.pad-name;
+                    font-family: Theme.font-sans;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Theme.ink-primary;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+
+                HardwareButton {
+                    label: "Rec";
+                    compact: true;
+                    height: 24px;
+                    has-led: true;
+                    danger: true;
+                    led-color: Theme.rec-red;
+                    active: root.recording;
+                    pressed-down => {
+                        root.rec-down();
+                    }
+                    released => {
+                        root.rec-up();
+                    }
+                }
+
+                HardwareButton {
+                    label: "Load";
+                    compact: true;
+                    height: 24px;
+                    clicked => {
+                        root.load-clicked();
+                    }
+                }
+
+                HardwareButton {
+                    label: "Play";
+                    compact: true;
+                    height: 24px;
+                    has-led: true;
+                    led-color: root.pad-accent;
+                    active: root.auditioning;
+                    pressed-down => {
+                        root.play-down();
+                    }
+                    released => {
+                        root.play-up();
+                    }
+                }
+
+                HardwareButton {
+                    label: "Clear";
+                    compact: true;
+                    height: 24px;
+                    clicked => {
+                        root.clear-pad();
+                    }
+                }
+            }
+        }
+
+        // Recessed OLED Waveform Screen with draggable trim handles
+        wave-screen := InstrumentScreen {
+            height: 94px;
+
+            if root.pad-loaded: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.waveform-image;
+                image-fit: fill;
+            }
+
+            if !root.pad-loaded: Text {
+                text: "Drop a WAV onto a pad, press Load, or hold Rec";
+                font-family: Theme.font-mono;
+                font-size: 11px;
+                color: Theme.screen-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            // Left dimmed trim curtain
+            if root.pad-loaded && root.trim-start > 0.002: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: wave-screen.width * root.trim-start;
+                height: wave-screen.height;
+                background: #0D0F12AA;
+            }
+
+            // Right dimmed trim curtain
+            if root.pad-loaded && root.trim-end < 0.998: Rectangle {
+                x: wave-screen.width * root.trim-end;
+                y: 0px;
+                width: wave-screen.width * (1.0 - root.trim-end);
+                height: wave-screen.height;
+                background: #0D0F12AA;
+            }
+
+            // Start trim hairline + tab
+            if root.pad-loaded: Rectangle {
+                x: Math.clamp(wave-screen.width * root.trim-start, 1px, wave-screen.width - 3px);
+                y: 0px;
+                width: 2px;
+                height: wave-screen.height;
+                background: root.pad-accent;
+            }
+            if root.pad-loaded: Rectangle {
+                x: Math.clamp(wave-screen.width * root.trim-start, 1px, wave-screen.width - 10px);
+                y: 0px;
+                width: 9px;
+                height: 11px;
+                border-bottom-right-radius: 3px;
+                background: root.pad-accent;
+            }
+
+            // End trim hairline + tab
+            if root.pad-loaded: Rectangle {
+                x: Math.clamp(wave-screen.width * root.trim-end - 2px, 1px, wave-screen.width - 3px);
+                y: 0px;
+                width: 2px;
+                height: wave-screen.height;
+                background: root.pad-accent;
+            }
+            if root.pad-loaded: Rectangle {
+                x: Math.clamp(wave-screen.width * root.trim-end - 9px, 1px, wave-screen.width - 10px);
+                y: 0px;
+                width: 9px;
+                height: 11px;
+                border-bottom-left-radius: 3px;
+                background: root.pad-accent;
+            }
+
+            wave-touch := TouchArea {
+                enabled: root.pad-loaded;
+                mouse-cursor: ew-resize;
+
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left) {
+                        if (event.kind == PointerEventKind.down) {
+                            let norm = Math.clamp(self.mouse-x / Math.max(1px, wave-screen.width), 0.0, 1.0);
+                            root.dragging-trim-end = Math.abs(norm - root.trim-end) < Math.abs(norm - root.trim-start);
+                            root.dragging-trim = true;
+                            if (root.dragging-trim-end) {
+                                root.trim-end = Math.clamp(norm, root.trim-start + 0.01, 1.0);
+                                root.trim-changed(true, root.trim-end);
+                            } else {
+                                root.trim-start = Math.clamp(norm, 0.0, root.trim-end - 0.01);
+                                root.trim-changed(false, root.trim-start);
+                            }
+                        } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                            root.dragging-trim = false;
+                        }
+                    }
+                }
+
+                moved => {
+                    if (root.dragging-trim) {
+                        let norm = Math.clamp(self.mouse-x / Math.max(1px, wave-screen.width), 0.0, 1.0);
+                        if (root.dragging-trim-end) {
+                            root.trim-end = Math.clamp(norm, root.trim-start + 0.01, 1.0);
+                            root.trim-changed(true, root.trim-end);
+                        } else {
+                            root.trim-start = Math.clamp(norm, 0.0, root.trim-end - 0.01);
+                            root.trim-changed(false, root.trim-start);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lower Inspector: Envelope (screen + 4 rotary knobs) | Level Fader | Voice & Pan
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 14px;
+
+            // Left cluster: ADSR display + 4 brushed-aluminum rotary knobs
+            VerticalLayout {
+                width: 316px;
+                spacing: 10px;
+
+                adsr-screen := InstrumentScreen {
+                    height: 66px;
+
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.adsr-image;
+                        image-fit: fill;
+                    }
+
+                    adsr-touch := TouchArea {
+                        mouse-cursor: grab;
+
+                        pointer-event(event) => {
+                            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                                let nx = Math.clamp(self.mouse-x / Math.max(1px, adsr-screen.width), 0.0, 1.0);
+                                let ny = Math.clamp(self.mouse-y / Math.max(1px, adsr-screen.height), 0.0, 1.0);
+                                root.adsr-screen-down(nx, ny);
+                            }
+                        }
+
+                        moved => {
+                            if (self.pressed) {
+                                let nx = Math.clamp(self.mouse-x / Math.max(1px, adsr-screen.width), 0.0, 1.0);
+                                let ny = Math.clamp(self.mouse-y / Math.max(1px, adsr-screen.height), 0.0, 1.0);
+                                root.adsr-screen-move(nx, ny);
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: space-between;
+
+                    HardwareKnob {
+                        label: "Attack";
+                        value <=> root.attack-norm;
+                        value-text: root.attack-text;
+                        default-value: 0.08;
+                        changed(v) => {
+                            root.attack-changed(v);
+                        }
+                    }
+
+                    HardwareKnob {
+                        label: "Decay";
+                        value <=> root.decay-norm;
+                        value-text: root.decay-text;
+                        default-value: 0.25;
+                        changed(v) => {
+                            root.decay-changed(v);
+                        }
+                    }
+
+                    HardwareKnob {
+                        label: "Sustain";
+                        value <=> root.sustain-norm;
+                        value-text: root.sustain-text;
+                        default-value: 0.75;
+                        changed(v) => {
+                            root.sustain-changed(v);
+                        }
+                    }
+
+                    HardwareKnob {
+                        label: "Release";
+                        value <=> root.release-norm;
+                        value-text: root.release-text;
+                        default-value: 0.28;
+                        changed(v) => {
+                            root.release-changed(v);
+                        }
+                    }
+                }
+            }
+
+            // Engraved vertical divider
+            Rectangle {
+                width: 2px;
+                background: transparent;
+                Rectangle {
+                    x: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.groove-dark;
+                }
+                Rectangle {
+                    x: 1px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.groove-light;
+                }
+            }
+
+            // Center cluster: Tall studio Level fader
+            HardwareFader {
+                label: "Level";
+                value <=> root.level-norm;
+                value-text: root.level-text;
+                default-value: 0.85;
+                accent: root.pad-accent;
+                changed(v) => {
+                    root.level-changed(v);
+                }
+            }
+
+            // Engraved vertical divider
+            Rectangle {
+                width: 2px;
+                background: transparent;
+                Rectangle {
+                    x: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.groove-dark;
+                }
+                Rectangle {
+                    x: 1px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.groove-light;
+                }
+            }
+
+            // Right cluster: Key range steppers, voice toggles, rotary pan dial
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 14px;
+                alignment: start;
+                padding-top: 2px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    NoteStepper {
+                        horizontal-stretch: 1;
+                        label: "Low";
+                        value-text: root.low-note-text;
+                        step(d) => { root.step-low(d); }
+                    }
+
+                    NoteStepper {
+                        horizontal-stretch: 1;
+                        label: "Root";
+                        value-text: root.root-note-text;
+                        step(d) => { root.step-root(d); }
+                    }
+
+                    NoteStepper {
+                        horizontal-stretch: 1;
+                        label: "High";
+                        value-text: root.high-note-text;
+                        step(d) => { root.step-high(d); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: stretch;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        alignment: center;
+
+                        HardwareToggle {
+                            label: "Pitch track";
+                            checked <=> root.pitch-track;
+                            active-led: root.pad-accent;
+                            toggled(on) => { root.pitch-toggled(on); }
+                        }
+
+                        HardwareToggle {
+                            label: "One-shot";
+                            checked <=> root.one-shot;
+                            active-led: root.pad-accent;
+                            toggled(on) => { root.oneshot-toggled(on); }
+                        }
+
+                        HardwareToggle {
+                            label: "Mute";
+                            checked <=> root.muted;
+                            active-led: Theme.rec-red;
+                            toggled(on) => { root.mute-toggled(on); }
+                        }
+                    }
+
+                    HardwareKnob {
+                        label: "Pan";
+                        pan-style: true;
+                        value <=> root.pan-norm;
+                        value-text: root.pan-text;
+                        default-value: 0.5;
+                        changed(v) => {
+                            root.pan-changed(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

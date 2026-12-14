@@ -52,10 +52,12 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
-      - name: Install MinGW cross-compiler
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install MinGW cross-compiler and host fontconfig
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
+          sudo apt-get install -y gcc-mingw-w64-x86-64 libfontconfig1-dev
 
       - name: Run tests
         run: cargo test
@@ -111,6 +113,13 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
 
       - name: Run tests
         run: cargo test
@@ -168,6 +177,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Run tests
         run: cargo test

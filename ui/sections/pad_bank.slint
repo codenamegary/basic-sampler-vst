@@ -1,0 +1,144 @@
+import { Theme } from "../theme.slint";
+import { PadData } from "../types.slint";
+import { HardwareButton } from "../components/button.slint";
+import { SamplerPad } from "../components/pad.slint";
+
+export component PadBank inherits Rectangle {
+    in property <[PadData]> pads;
+    in property <bool> ctrl-armed: false;
+
+    callback pad-pressed(int, bool);
+    callback pad-released(int);
+    callback clear-all();
+
+    width: 318px;
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 10px;
+
+        // Section header
+        HorizontalLayout {
+            height: 24px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: "Pads";
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.ink-primary;
+                    vertical-alignment: center;
+                }
+
+                if root.ctrl-armed: Rectangle {
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: #FCE6E3;
+                    border-width: 1px;
+                    border-color: #E3958C;
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 7px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.rec-bright;
+                        }
+
+                        Text {
+                            text: "Rec armed";
+                            font-family: Theme.font-mono;
+                            font-size: 9.5px;
+                            font-weight: 700;
+                            color: Theme.rec-red;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if !root.ctrl-armed: Text {
+                    text: "Ctrl + pad to rec";
+                    font-family: Theme.font-mono;
+                    font-size: 9.5px;
+                    color: Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            HardwareButton {
+                label: "Clear";
+                compact: true;
+                height: 22px;
+                clicked => {
+                    root.clear-all();
+                }
+            }
+        }
+
+        // 2x4 hardware pad grid
+        VerticalLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+
+            for row in [0, 1, 2, 3]: HorizontalLayout {
+                spacing: 10px;
+
+                SamplerPad {
+                    horizontal-stretch: 1;
+                    pad: root.pads[row * 2];
+                    ctrl-armed: root.ctrl-armed;
+                    pressed-down(idx, rec) => {
+                        root.pad-pressed(idx, rec);
+                    }
+                    released(idx) => {
+                        root.pad-released(idx);
+                    }
+                }
+
+                SamplerPad {
+                    horizontal-stretch: 1;
+                    pad: root.pads[row * 2 + 1];
+                    ctrl-armed: root.ctrl-armed;
+                    pressed-down(idx, rec) => {
+                        root.pad-pressed(idx, rec);
+                    }
+                    released(idx) => {
+                        root.pad-released(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    // Vertical engraved groove on right edge
+    Rectangle {
+        x: parent.width - 2px;
+        y: 0px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.groove-dark;
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.groove-light;
+    }
+}

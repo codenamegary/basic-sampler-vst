@@ -1,0 +1,21 @@
+import { Theme } from "../theme.slint";
+
+export component InstrumentScreen inherits Rectangle {
+    border-radius: Theme.radius-md;
+    background: Theme.screen-bg;
+    border-width: 1px;
+    border-color: Theme.screen-bezel;
+    clip: true;
+
+    // Subtle recessed inner top bezel shadow
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 2px;
+        background: #00000044;
+        z: 10;
+    }
+
+    @children
+}

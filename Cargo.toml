@@ -8,11 +8,24 @@ rust-version = "1.95"
 name = "sampler"
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "preview"
+path = "src/bin/preview.rs"
+required-features = ["preview"]
+
 [[test]]
 name = "macos_window"
 harness = false
 
+[features]
+default = []
+preview = ["slint/backend-winit", "slint/renderer-software"]
+
 [dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "renderer-software", "compat-1-2"] }
+
+[build-dependencies]
+slint-build = "1.19"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -1,0 +1,173 @@
+import { Theme } from "../theme.slint";
+
+export component NoteStepper inherits Rectangle {
+    in property <string> label: "Low";
+    in property <string> value-text: "C2";
+
+    callback step(int);
+
+    property <int> drag-accum: 0;
+    property <bool> scrubbing: false;
+
+    height: 46px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 4px;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 10.5px;
+            font-weight: 600;
+            color: Theme.ink-secondary;
+            horizontal-alignment: center;
+        }
+
+        // Unified machined tactile capsule matching HardwareButton & HardwareToggle
+        capsule := Rectangle {
+            height: 26px;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: (scrub-touch.pressed || dec-touch.pressed || inc-touch.pressed)
+                ? Theme.cap-border-strong
+                : Theme.cap-border;
+            background: @linear-gradient(180deg, Theme.cap-top 0%, Theme.cap-bottom 100%);
+            clip: true;
+
+            // Subtle top specular highlight across entire capsule
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: 1px;
+                background: #FFFFFF;
+                opacity: 0.85;
+            }
+
+            HorizontalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                // Left decrement endcap
+                Rectangle {
+                    width: 18px;
+                    background: dec-touch.pressed
+                        ? Theme.cap-pressed
+                        : (dec-touch.has-hover ? #F5F5F0 : transparent);
+
+                    Text {
+                        text: "-";
+                        font-family: Theme.font-mono;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: dec-touch.has-hover ? Theme.ink-primary : Theme.ink-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    dec-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.step(-1);
+                        }
+                    }
+                }
+
+                // Hairline divider
+                Rectangle {
+                    width: 1px;
+                    height: parent.height - 8px;
+                    y: 4px;
+                    background: Theme.groove-dark;
+                }
+
+                // Center note readout (supports vertical drag-to-scrub)
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: scrub-touch.pressed
+                        ? #E8E8E2
+                        : (scrub-touch.has-hover ? #F3F3EE : #EFEFEA);
+
+                    // Subtle recessed top edge inside readout window
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: #0000000E;
+                    }
+
+                    Text {
+                        text: root.value-text;
+                        font-family: Theme.font-mono;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: Theme.ink-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    scrub-touch := TouchArea {
+                        mouse-cursor: ns-resize;
+
+                        pointer-event(event) => {
+                            if (event.button == PointerEventButton.left) {
+                                if (event.kind == PointerEventKind.down) {
+                                    root.drag-accum = 0;
+                                    root.scrubbing = true;
+                                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                    root.scrubbing = false;
+                                }
+                            }
+                        }
+
+                        moved => {
+                            if (root.scrubbing) {
+                                let steps = Math.round(((self.pressed-y - self.mouse-y) / 1px) / 8.0);
+                                let delta = steps - root.drag-accum;
+                                if (delta != 0) {
+                                    root.drag-accum = steps;
+                                    root.step(delta);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Hairline divider
+                Rectangle {
+                    width: 1px;
+                    height: parent.height - 8px;
+                    y: 4px;
+                    background: Theme.groove-dark;
+                }
+
+                // Right increment endcap
+                Rectangle {
+                    width: 18px;
+                    background: inc-touch.pressed
+                        ? Theme.cap-pressed
+                        : (inc-touch.has-hover ? #F5F5F0 : transparent);
+
+                    Text {
+                        text: "+";
+                        font-family: Theme.font-mono;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: inc-touch.has-hover ? Theme.ink-primary : Theme.ink-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    inc-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.step(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
