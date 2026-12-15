@@ -59,6 +59,33 @@ pub(super) fn parse_file_url(url: &str) -> Option<String> {
     percent_decode(&encoded)
 }
 
+/// Maps an AppKit virtual key code and `-[NSEvent characters]` string to a Slint key string.
+#[must_use]
+pub(super) fn macos_key_to_slint_text(key_code: u16, characters: &str) -> Option<String> {
+    use slint::platform::Key;
+
+    let special = match key_code {
+        36 | 76 => Some(Key::Return),
+        48 => Some(Key::Tab),
+        51 => Some(Key::Backspace),
+        53 => Some(Key::Escape),
+        115 => Some(Key::Home),
+        117 => Some(Key::Delete),
+        119 => Some(Key::End),
+        123 => Some(Key::LeftArrow),
+        124 => Some(Key::RightArrow),
+        _ => None,
+    };
+    if let Some(key) = special {
+        return Some(String::from(char::from(key)));
+    }
+    let filtered: String = characters
+        .chars()
+        .filter(|&c| !c.is_control() && !(0xF700..=0xF8FF).contains(&(c as u32)))
+        .collect();
+    (!filtered.is_empty()).then_some(filtered)
+}
+
 fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -148,5 +175,29 @@ mod tests {
         );
         assert_eq!(parse_file_url("https://example.com/a.wav"), None);
         assert_eq!(parse_file_url(""), None);
+    }
+
+    #[test]
+    fn maps_macos_keycodes_and_characters_to_slint_text() {
+        use slint::platform::Key;
+
+        assert_eq!(
+            macos_key_to_slint_text(36, "\r").as_deref(),
+            Some(String::from(char::from(Key::Return)).as_str())
+        );
+        assert_eq!(
+            macos_key_to_slint_text(53, "\x1b").as_deref(),
+            Some(String::from(char::from(Key::Escape)).as_str())
+        );
+        assert_eq!(
+            macos_key_to_slint_text(51, "\x7f").as_deref(),
+            Some(String::from(char::from(Key::Backspace)).as_str())
+        );
+        assert_eq!(
+            macos_key_to_slint_text(123, "\u{F702}").as_deref(),
+            Some(String::from(char::from(Key::LeftArrow)).as_str())
+        );
+        assert_eq!(macos_key_to_slint_text(0, "a").as_deref(), Some("a"));
+        assert_eq!(macos_key_to_slint_text(0x7A, "\u{F704}"), None); // F1 ignored
     }
 }

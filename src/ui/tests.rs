@@ -109,3 +109,93 @@ fn slint_zone_bar_edge_resize_and_body_move_work() {
         orig.high_note - orig.low_note
     );
 }
+
+#[test]
+fn slint_inline_pad_title_rename_enter_escape_and_pad_switch() {
+    use slint::platform::Key;
+
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let _ = surface.present_pixels();
+
+    // Not editing initially: key events are not consumed (DAW shortcuts stay responsive).
+    assert!(!surface.is_text_input_active());
+    assert!(!surface.on_key_pressed("a"));
+
+    // Click pad title above waveform (Inspector starts at x=318, y=46; header center y~=71).
+    let title_x = 390;
+    let title_y = 71;
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.is_text_input_active());
+
+    // Type replacement name (initial name is selected on focus, so first char replaces it).
+    for ch in ["R", "h", "o", "d", "e", "s"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+
+    // Timer tick mid-edit must not clobber the in-progress draft.
+    let _ = surface.on_timer(false);
+    assert!(surface.is_text_input_active());
+
+    // Press Enter to save.
+    let enter = String::from(char::from(Key::Return));
+    assert!(surface.on_key_pressed(&enter));
+    assert!(surface.on_key_released(&enter));
+    assert!(!surface.is_text_input_active());
+    assert_eq!(bridge.snapshot_pads()[0].name, "Rhodes");
+
+    // Re-open title, type draft, press Escape -> restores previous name.
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.is_text_input_active());
+    assert!(surface.on_key_pressed("X"));
+    assert!(surface.on_key_released("X"));
+    let esc = String::from(char::from(Key::Escape));
+    assert!(surface.on_key_pressed(&esc));
+    assert!(surface.on_key_released(&esc));
+    assert!(!surface.is_text_input_active());
+    assert_eq!(bridge.snapshot_pads()[0].name, "Rhodes");
+
+    // Re-open title on Pad 1, type "Bass", then click Pad 2 -> commits "Bass" to Pad 1 before switching.
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.is_text_input_active());
+    for ch in ["B", "a", "s", "s"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+    assert!(surface.on_mouse_down(220, 125, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(!surface.is_text_input_active());
+    let snap = bridge.snapshot_pads();
+    assert_eq!(snap[0].name, "Bass");
+    assert_eq!(snap[1].name, "Pad 2");
+
+    // Re-open title on Pad 2, type "Snare", then click empty chassis -> commits on click-away.
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.is_text_input_active());
+    for ch in ["S", "n", "a", "r", "e"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+    assert!(surface.on_mouse_down(500, 20, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(!surface.is_text_input_active());
+    assert_eq!(bridge.snapshot_pads()[1].name, "Snare");
+
+    // Host window losing focus commits an active edit.
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.is_text_input_active());
+    for ch in ["H", "a", "t"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+    assert!(surface.on_focus_lost());
+    assert!(!surface.is_text_input_active());
+    assert_eq!(bridge.snapshot_pads()[1].name, "Hat");
+}

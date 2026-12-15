@@ -41,6 +41,7 @@ export component SamplerWindow inherits Window {
     in-out property <string> selected-pad-name: "Warm Keys";
     in-out property <color> selected-pad-accent: #E68A3E;
     in-out property <bool> selected-pad-loaded: true;
+    in-out property <bool> editing-pad-name: false;
 
     in-out property <image> waveform-image: @image-url("./assets/preview-waveform.png");
     in-out property <image> adsr-image: @image-url("./assets/preview-adsr.png");
@@ -104,6 +105,11 @@ export component SamplerWindow inherits Window {
     callback play-down();
     callback play-up();
     callback clear-pad();
+    callback pad-renamed(string);
+
+    public function commit-pad-rename() {
+        inspector.commit-if-editing();
+    }
 
     callback trim-changed(bool, float);
     callback adsr-screen-down(float, float);
@@ -161,12 +167,13 @@ export component SamplerWindow inherits Window {
         }
 
         key-pressed(event) => {
-            if (event.text == Key.Control
-                || event.text == Key.ControlR
-                || event.text == Key.Meta
-                || event.text == Key.MetaR
-                || event.modifiers.control
-                || event.modifiers.meta) {
+            if (!root.editing-pad-name
+                && (event.text == Key.Control
+                    || event.text == Key.ControlR
+                    || event.text == Key.Meta
+                    || event.text == Key.MetaR
+                    || event.modifiers.control
+                    || event.modifiers.meta)) {
                 if (!root.ctrl-armed) {
                     root.ctrl-armed = true;
                     root.ctrl-modifier-changed(true);
@@ -191,6 +198,17 @@ export component SamplerWindow inherits Window {
             reject
         }
 
+        // Commit inline pad rename when clicking empty chassis space
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && root.editing-pad-name) {
+                    inspector.commit-if-editing();
+                }
+            }
+        }
+
         VerticalLayout {
             width: parent.width;
             height: parent.height;
@@ -199,7 +217,10 @@ export component SamplerWindow inherits Window {
         TopBar {
             status-text: root.status-text;
             recording: root.recording;
-            stop-all => { root.stop-all(); }
+            stop-all => {
+                inspector.commit-if-editing();
+                root.stop-all();
+            }
         }
 
         HorizontalLayout {
@@ -209,16 +230,23 @@ export component SamplerWindow inherits Window {
             PadBank {
                 pads: root.pads;
                 ctrl-armed: root.ctrl-armed;
-                pad-pressed(idx, rec) => { root.pad-pressed(idx, rec); }
+                pad-pressed(idx, rec) => {
+                    inspector.commit-if-editing();
+                    root.pad-pressed(idx, rec);
+                }
                 pad-released(idx) => { root.pad-released(idx); }
-                clear-all => { root.clear-all(); }
+                clear-all => {
+                    inspector.cancel-if-editing();
+                    root.clear-all();
+                }
             }
 
-            Inspector {
+            inspector := Inspector {
                 horizontal-stretch: 1;
                 pad-name: root.selected-pad-name;
                 pad-accent: root.selected-pad-accent;
                 pad-loaded: root.selected-pad-loaded;
+                editing-name <=> root.editing-pad-name;
                 recording: root.recording;
                 auditioning: root.auditioning;
                 waveform-image: root.waveform-image;
@@ -244,38 +272,103 @@ export component SamplerWindow inherits Window {
                 one-shot <=> root.one-shot;
                 muted <=> root.muted;
 
-                rec-down => { root.rec-down(); }
+                rec-down => {
+                    self.commit-if-editing();
+                    root.rec-down();
+                }
                 rec-up => { root.rec-up(); }
-                load-clicked => { root.load-clicked(); }
-                play-down => { root.play-down(); }
+                load-clicked => {
+                    self.commit-if-editing();
+                    root.load-clicked();
+                }
+                play-down => {
+                    self.commit-if-editing();
+                    root.play-down();
+                }
                 play-up => { root.play-up(); }
-                clear-pad => { root.clear-pad(); }
-                trim-changed(is-end, v) => { root.trim-changed(is-end, v); }
-                adsr-screen-down(nx, ny) => { root.adsr-screen-down(nx, ny); }
+                clear-pad => {
+                    self.cancel-if-editing();
+                    root.clear-pad();
+                }
+                pad-renamed(name) => { root.pad-renamed(name); }
+                editing-finished => { key-scope.focus(); }
+                trim-changed(is-end, v) => {
+                    self.commit-if-editing();
+                    root.trim-changed(is-end, v);
+                }
+                adsr-screen-down(nx, ny) => {
+                    self.commit-if-editing();
+                    root.adsr-screen-down(nx, ny);
+                }
                 adsr-screen-move(nx, ny) => { root.adsr-screen-move(nx, ny); }
-                attack-changed(v) => { root.attack-changed(v); }
-                decay-changed(v) => { root.decay-changed(v); }
-                sustain-changed(v) => { root.sustain-changed(v); }
-                release-changed(v) => { root.release-changed(v); }
-                level-changed(v) => { root.level-changed(v); }
-                pan-changed(v) => { root.pan-changed(v); }
-                step-low(d) => { root.step-low(d); }
-                step-root(d) => { root.step-root(d); }
-                step-high(d) => { root.step-high(d); }
-                pitch-toggled(on) => { root.pitch-toggled(on); }
-                oneshot-toggled(on) => { root.oneshot-toggled(on); }
-                mute-toggled(on) => { root.mute-toggled(on); }
+                attack-changed(v) => {
+                    self.commit-if-editing();
+                    root.attack-changed(v);
+                }
+                decay-changed(v) => {
+                    self.commit-if-editing();
+                    root.decay-changed(v);
+                }
+                sustain-changed(v) => {
+                    self.commit-if-editing();
+                    root.sustain-changed(v);
+                }
+                release-changed(v) => {
+                    self.commit-if-editing();
+                    root.release-changed(v);
+                }
+                level-changed(v) => {
+                    self.commit-if-editing();
+                    root.level-changed(v);
+                }
+                pan-changed(v) => {
+                    self.commit-if-editing();
+                    root.pan-changed(v);
+                }
+                step-low(d) => {
+                    self.commit-if-editing();
+                    root.step-low(d);
+                }
+                step-root(d) => {
+                    self.commit-if-editing();
+                    root.step-root(d);
+                }
+                step-high(d) => {
+                    self.commit-if-editing();
+                    root.step-high(d);
+                }
+                pitch-toggled(on) => {
+                    self.commit-if-editing();
+                    root.pitch-toggled(on);
+                }
+                oneshot-toggled(on) => {
+                    self.commit-if-editing();
+                    root.oneshot-toggled(on);
+                }
+                mute-toggled(on) => {
+                    self.commit-if-editing();
+                    root.mute-toggled(on);
+                }
             }
         }
 
         ZoneLanes {
             zone-bars: root.zone-bars;
             cursor-mode: root.zone-cursor-mode;
-            octave-down => { root.octave-down(); }
-            octave-up => { root.octave-up(); }
+            octave-down => {
+                inspector.commit-if-editing();
+                root.octave-down();
+            }
+            octave-up => {
+                inspector.commit-if-editing();
+                root.octave-up();
+            }
             zone-pointer-hover(nx, y-px, rw, rh) => { root.zone-pointer-hover(nx, y-px, rw, rh); }
             zone-pointer-leave => { root.zone-pointer-leave(); }
-            zone-pointer-down(nx, y-px, rw, rh) => { root.zone-pointer-down(nx, y-px, rw, rh); }
+            zone-pointer-down(nx, y-px, rw, rh) => {
+                inspector.commit-if-editing();
+                root.zone-pointer-down(nx, y-px, rw, rh);
+            }
             zone-pointer-move(nx) => { root.zone-pointer-move(nx); }
             zone-pointer-up(nx, y-px, rw, rh) => { root.zone-pointer-up(nx, y-px, rw, rh); }
         }
@@ -283,7 +376,10 @@ export component SamplerWindow inherits Window {
         PianoKeyboard {
             keys: root.piano-keys;
             zone-accent: root.selected-pad-accent;
-            pointer-down(nx, ny, sh) => { root.piano-pointer-down(nx, ny, sh); }
+            pointer-down(nx, ny, sh) => {
+                inspector.commit-if-editing();
+                root.piano-pointer-down(nx, ny, sh);
+            }
             pointer-move(nx, ny) => { root.piano-pointer-move(nx, ny); }
             pointer-up => { root.piano-pointer-up(); }
         }

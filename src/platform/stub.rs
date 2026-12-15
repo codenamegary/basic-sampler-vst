@@ -25,5 +25,15 @@ impl NativeWindow {
 
     pub(crate) fn resize(&mut self, _width: i32, _height: i32) {}
 
+    pub(crate) fn on_key_pressed(&mut self, _text: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn on_key_released(&mut self, _text: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn on_focus_lost(&mut self) {}
+
     pub(crate) fn destroy(&mut self) {}
 }

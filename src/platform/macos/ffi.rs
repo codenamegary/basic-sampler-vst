@@ -368,6 +368,27 @@ pub(super) unsafe fn msg_usize(obj: Id, selector: Sel) -> usize {
 }
 
 /// # Safety
+/// `obj` must be null or a valid Objective-C object/class implementing `selector` as `() -> u16`.
+#[inline]
+pub(super) unsafe fn msg_u16(obj: Id, selector: Sel) -> u16 {
+    // SAFETY: Exact non-variadic signature cast for `objc_msgSend`.
+    let f: unsafe extern "C" fn(Id, Sel) -> u16 = unsafe { transmute(objc_msgSend as *const ()) };
+    // SAFETY: Caller guarantees receiver and selector signature match.
+    unsafe { f(obj, selector) }
+}
+
+/// # Safety
+/// `obj` must be null or a valid Objective-C object/class implementing `selector` as `(Id) -> ObjcBool`.
+#[inline]
+pub(super) unsafe fn msg_bool_id(obj: Id, selector: Sel, arg: Id) -> ObjcBool {
+    // SAFETY: Exact non-variadic signature cast for `objc_msgSend`.
+    let f: unsafe extern "C" fn(Id, Sel, Id) -> ObjcBool =
+        unsafe { transmute(objc_msgSend as *const ()) };
+    // SAFETY: Caller guarantees receiver and selector signature match.
+    unsafe { f(obj, selector, arg) }
+}
+
+/// # Safety
 /// `obj` must be null or a valid Objective-C object/class implementing `selector` as `() -> isize`.
 #[inline]
 pub(super) unsafe fn msg_isize(obj: Id, selector: Sel) -> isize {

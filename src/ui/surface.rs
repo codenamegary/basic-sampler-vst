@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{LogicalPosition, PhysicalSize};
+use slint::{LogicalPosition, PhysicalSize, SharedString};
 
 use super::platform::{XrgbPixel, ensure_software_platform, take_last_created_window};
 use super::{NUM_PADS, SamplerWindow, UiMouseResult, UiState, bind_window};
@@ -34,6 +34,7 @@ pub(crate) struct ViewSurface {
     width: i32,
     height: i32,
     last_pos: LogicalPosition,
+    consumed_exit_key: Option<SharedString>,
     dirty: bool,
 }
 
@@ -62,6 +63,7 @@ impl ViewSurface {
             width: w,
             height: h,
             last_pos: LogicalPosition::new(0.0, 0.0),
+            consumed_exit_key: None,
             dirty: true,
         };
         surface.render_now();
@@ -158,6 +160,50 @@ impl ViewSurface {
             position: self.last_pos,
             button: PointerEventButton::Left,
         });
+        self.dirty = true;
+        true
+    }
+
+    #[must_use]
+    pub(crate) fn is_text_input_active(&self) -> bool {
+        self.window.get_editing_pad_name()
+    }
+
+    pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
+        if !self.is_text_input_active() {
+            return false;
+        }
+        let key = SharedString::from(text);
+        self.adapter
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        if !self.is_text_input_active() {
+            self.consumed_exit_key = Some(key);
+        }
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn on_key_released(&mut self, text: &str) -> bool {
+        let key = SharedString::from(text);
+        let matches_exit = self.consumed_exit_key.as_ref() == Some(&key);
+        if !self.is_text_input_active() && !matches_exit {
+            return false;
+        }
+        if matches_exit {
+            self.consumed_exit_key = None;
+        }
+        self.adapter
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn on_focus_lost(&mut self) -> bool {
+        self.consumed_exit_key = None;
+        if !self.is_text_input_active() {
+            return false;
+        }
+        self.window.invoke_commit_pad_rename();
         self.dirty = true;
         true
     }

@@ -6,6 +6,8 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use slint::platform::Key;
+
 use super::abi::{
     FUnknownVTable, IID_FUNKNOWN, IID_IPLUG_VIEW, IPlugViewVTable, K_INVALID_ARGUMENT,
     K_NO_INTERFACE, K_RESULT_FALSE, K_RESULT_OK, K_RESULT_TRUE, TBool, TResult, ViewRect, uid_eq,
@@ -162,22 +164,68 @@ unsafe extern "system" fn view_on_wheel(_this: *mut c_void, _distance: f32) -> T
     K_RESULT_FALSE
 }
 
+fn vst3_key_to_slint_text(key: u16, key_code: i16) -> Option<String> {
+    let mapped = match key_code {
+        1 => Some(Key::Backspace),
+        2 => Some(Key::Tab),
+        4 | 19 => Some(Key::Return),
+        6 => Some(Key::Escape),
+        7 => return Some(String::from(" ")),
+        9 => Some(Key::End),
+        10 => Some(Key::Home),
+        11 => Some(Key::LeftArrow),
+        13 => Some(Key::RightArrow),
+        22 => Some(Key::Delete),
+        _ => None,
+    };
+    if let Some(k) = mapped {
+        return Some(String::from(char::from(k)));
+    }
+    match key {
+        0 => None,
+        0x08 => Some(String::from(char::from(Key::Backspace))),
+        0x09 => Some(String::from(char::from(Key::Tab))),
+        0x0D => Some(String::from(char::from(Key::Return))),
+        0x1B => Some(String::from(char::from(Key::Escape))),
+        0x7F => Some(String::from(char::from(Key::Delete))),
+        code => char::from_u32(u32::from(code))
+            .filter(|c| !c.is_control())
+            .map(String::from),
+    }
+}
+
 unsafe extern "system" fn view_on_key_down(
-    _this: *mut c_void,
-    _key: u16,
-    _key_code: i16,
+    this: *mut c_void,
+    key: u16,
+    key_code: i16,
     _modifiers: i16,
 ) -> TResult {
-    // Return K_RESULT_FALSE so DAW transport/shortcut keys stay responsive.
+    // SAFETY: `this` is a live `SamplerView` called on the UI thread.
+    let inner = unsafe { &mut *(*from_view(this)).inner.get() };
+    if let Some(ref mut win) = inner.window
+        && let Some(text) = vst3_key_to_slint_text(key, key_code)
+        && win.on_key_pressed(&text)
+    {
+        return K_RESULT_TRUE;
+    }
+    // Return K_RESULT_FALSE when idle so DAW transport/shortcut keys stay responsive.
     K_RESULT_FALSE
 }
 
 unsafe extern "system" fn view_on_key_up(
-    _this: *mut c_void,
-    _key: u16,
-    _key_code: i16,
+    this: *mut c_void,
+    key: u16,
+    key_code: i16,
     _modifiers: i16,
 ) -> TResult {
+    // SAFETY: `this` is a live `SamplerView` called on the UI thread.
+    let inner = unsafe { &mut *(*from_view(this)).inner.get() };
+    if let Some(ref mut win) = inner.window
+        && let Some(text) = vst3_key_to_slint_text(key, key_code)
+        && win.on_key_released(&text)
+    {
+        return K_RESULT_TRUE;
+    }
     K_RESULT_FALSE
 }
 
@@ -219,7 +267,14 @@ unsafe extern "system" fn view_on_size(this: *mut c_void, new_size: *mut ViewRec
     K_RESULT_OK
 }
 
-unsafe extern "system" fn view_on_focus(_this: *mut c_void, _state: TBool) -> TResult {
+unsafe extern "system" fn view_on_focus(this: *mut c_void, state: TBool) -> TResult {
+    if state == 0 {
+        // SAFETY: `this` is a live `SamplerView` called on the UI thread.
+        let inner = unsafe { &mut *(*from_view(this)).inner.get() };
+        if let Some(ref mut win) = inner.window {
+            win.on_focus_lost();
+        }
+    }
     K_RESULT_OK
 }
 
@@ -270,3 +325,43 @@ static PLUG_VIEW_VTABLE: IPlugViewVTable = IPlugViewVTable {
     can_resize: view_can_resize,
     check_size_constraint: view_check_size_constraint,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::Key;
+
+    #[test]
+    fn maps_vst3_virtual_keys_and_characters_to_slint_text() {
+        assert_eq!(
+            vst3_key_to_slint_text(0, 4).as_deref(),
+            Some(String::from(char::from(Key::Return)).as_str())
+        );
+        assert_eq!(
+            vst3_key_to_slint_text(0, 19).as_deref(),
+            Some(String::from(char::from(Key::Return)).as_str())
+        );
+        assert_eq!(
+            vst3_key_to_slint_text(0, 6).as_deref(),
+            Some(String::from(char::from(Key::Escape)).as_str())
+        );
+        assert_eq!(
+            vst3_key_to_slint_text(0, 1).as_deref(),
+            Some(String::from(char::from(Key::Backspace)).as_str())
+        );
+        assert_eq!(
+            vst3_key_to_slint_text(0, 11).as_deref(),
+            Some(String::from(char::from(Key::LeftArrow)).as_str())
+        );
+        assert_eq!(
+            vst3_key_to_slint_text(0, 22).as_deref(),
+            Some(String::from(char::from(Key::Delete)).as_str())
+        );
+        assert_eq!(vst3_key_to_slint_text(0, 7).as_deref(), Some(" "));
+        assert_eq!(
+            vst3_key_to_slint_text(u16::from(b'K'), 0).as_deref(),
+            Some("K")
+        );
+        assert_eq!(vst3_key_to_slint_text(0, 0), None);
+    }
+}

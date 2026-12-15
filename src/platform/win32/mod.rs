@@ -7,6 +7,8 @@ use std::mem::size_of;
 use std::ptr;
 use std::sync::{Arc, Once};
 
+use slint::platform::Key;
+
 use ffi::{
     BeginPaint, BitmapInfo, BitmapInfoHeader, CLASS_NAME, CS_HREDRAW, CS_OWNDC, CS_VREDRAW,
     CreateWindowExW, DIB_RGB_COLORS, DefWindowProcW, DestroyWindow, DragAcceptFiles, DragFinish,
@@ -15,11 +17,12 @@ use ffi::{
     GetModuleHandleExW, GetOpenFileNameW, GetWindowLongPtrW, Hdrop, Hinstance, Hwnd, IDC_ARROW,
     InvalidateRect, KillTimer, LoadCursorW, MK_CONTROL, MK_SHIFT, OFN_FILEMUSTEXIST,
     OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OpenFileNameW, PaintStruct, RegisterClassExW,
-    ReleaseCapture, SRCCOPY, SWP_NOACTIVATE, SWP_NOZORDER, SetCapture, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS, VK_CONTROL, VK_SHIFT,
-    WM_CAPTURECHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE,
-    WinPoint, WndClassExW,
+    ReleaseCapture, SRCCOPY, SWP_NOACTIVATE, SWP_NOZORDER, SetCapture, SetFocus, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_TAB, WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE, WinPoint, WndClassExW,
 };
 
 use crate::bridge::SharedAudioBridge;
@@ -110,6 +113,46 @@ impl NativeWindow {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             InvalidateRect(self.hwnd, ptr::null(), 0);
+        }
+    }
+
+    pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
+        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        let surface = unsafe { &mut *self.surface_ptr };
+        let consumed = surface.on_key_pressed(text);
+        if consumed {
+            // SAFETY: `self.hwnd` is live.
+            unsafe { invalidate(self.hwnd) };
+        }
+        consumed
+    }
+
+    pub(crate) fn on_key_released(&mut self, text: &str) -> bool {
+        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        let surface = unsafe { &mut *self.surface_ptr };
+        let consumed = surface.on_key_released(text);
+        if consumed {
+            // SAFETY: `self.hwnd` is live.
+            unsafe { invalidate(self.hwnd) };
+        }
+        consumed
+    }
+
+    pub(crate) fn on_focus_lost(&mut self) {
+        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+            return;
+        }
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        let surface = unsafe { &mut *self.surface_ptr };
+        if surface.on_focus_lost() {
+            // SAFETY: `self.hwnd` is live.
+            unsafe { invalidate(self.hwnd) };
         }
     }
 
@@ -252,6 +295,27 @@ unsafe fn invalidate(hwnd: Hwnd) {
     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
 }
 
+fn win32_vk_to_slint_text(vk: usize) -> Option<String> {
+    let key = match vk {
+        VK_BACK => Key::Backspace,
+        VK_TAB => Key::Tab,
+        VK_RETURN => Key::Return,
+        VK_ESCAPE => Key::Escape,
+        VK_END => Key::End,
+        VK_HOME => Key::Home,
+        VK_LEFT => Key::LeftArrow,
+        VK_RIGHT => Key::RightArrow,
+        VK_DELETE => Key::Delete,
+        _ => return None,
+    };
+    Some(String::from(char::from(key)))
+}
+
+fn win32_char_to_slint_text(code: usize) -> Option<String> {
+    let ch = char::from_u32(u32::try_from(code).ok()?)?;
+    (!ch.is_control()).then(|| String::from(ch))
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: `GWLP_USERDATA` holds either 0 or our live `*mut ViewSurface`.
     let surface_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ViewSurface;
@@ -352,7 +416,53 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         WM_LBUTTONUP => {
             // SAFETY: Release capture acquired on `WM_LBUTTONDOWN`.
             unsafe { ReleaseCapture() };
-            if surface.on_mouse_up() {
+            let dirty = surface.on_mouse_up();
+            if surface.is_text_input_active() {
+                // SAFETY: `hwnd` is valid; claim keyboard focus while inline rename is active.
+                unsafe { SetFocus(hwnd) };
+            }
+            if dirty {
+                // SAFETY: `hwnd` is valid.
+                unsafe { invalidate(hwnd) };
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            if let Some(text) = win32_vk_to_slint_text(wparam)
+                && surface.on_key_pressed(&text)
+            {
+                // SAFETY: `hwnd` is valid.
+                unsafe { invalidate(hwnd) };
+                return 0;
+            }
+            // SAFETY: Forward unhandled keys to Win32 default handler.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_KEYUP => {
+            if let Some(text) = win32_vk_to_slint_text(wparam)
+                && surface.on_key_released(&text)
+            {
+                // SAFETY: `hwnd` is valid.
+                unsafe { invalidate(hwnd) };
+                return 0;
+            }
+            // SAFETY: Forward unhandled keys to Win32 default handler.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CHAR => {
+            if let Some(text) = win32_char_to_slint_text(wparam)
+                && surface.on_key_pressed(&text)
+            {
+                let _ = surface.on_key_released(&text);
+                // SAFETY: `hwnd` is valid.
+                unsafe { invalidate(hwnd) };
+                return 0;
+            }
+            // SAFETY: Forward unhandled chars to Win32 default handler.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_KILLFOCUS => {
+            if surface.on_focus_lost() {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
             }
