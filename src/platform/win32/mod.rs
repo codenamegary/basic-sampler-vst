@@ -1,28 +1,32 @@
 //! Zero-dependency Win32 child window host for `ViewSurface`.
 
 mod ffi;
+mod protocol;
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 use std::sync::{Arc, Once};
 
-use slint::platform::Key;
-
 use ffi::{
     BeginPaint, BitmapInfo, BitmapInfoHeader, CLASS_NAME, CS_HREDRAW, CS_OWNDC, CS_VREDRAW,
-    CreateWindowExW, DIB_RGB_COLORS, DefWindowProcW, DestroyWindow, DragAcceptFiles, DragFinish,
-    DragQueryFileW, DragQueryPoint, EndPaint, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GWLP_USERDATA, GetAsyncKeyState,
-    GetModuleHandleExW, GetOpenFileNameW, GetWindowLongPtrW, Hdrop, Hinstance, Hwnd, IDC_ARROW,
-    InvalidateRect, KillTimer, LoadCursorW, MK_CONTROL, MK_SHIFT, OFN_FILEMUSTEXIST,
-    OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OpenFileNameW, PaintStruct, RegisterClassExW,
-    ReleaseCapture, SRCCOPY, SWP_NOACTIVATE, SWP_NOZORDER, SetCapture, SetFocus, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_TAB, WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE, WinPoint, WndClassExW,
+    CallWindowProcW, CreateWindowExW, DIB_RGB_COLORS, DefWindowProcW, DestroyWindow,
+    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, EDIT_CLASS_NAME, ES_AUTOHSCROLL,
+    EndPaint, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GWLP_USERDATA, GWLP_WNDPROC, GetAsyncKeyState, GetFocus, GetModuleHandleExW, GetOpenFileNameW,
+    GetParent, GetWindowLongPtrW, Hdrop, Hinstance, Hwnd, IDC_ARROW, InvalidateRect, IsWindow,
+    KillTimer, LoadCursorW, MK_CONTROL, MK_SHIFT, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OFN_PATHMUSTEXIST, OpenFileNameW, PaintStruct, RegisterClassExW, ReleaseCapture, SRCCOPY,
+    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetCapture, SetFocus, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS,
+    VK_CONTROL, VK_SHIFT, WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND, WM_GETDLGCODE,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETFOCUS, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES,
+    WS_VISIBLE, WinPoint, WndClassExW,
+};
+use protocol::{
+    should_consume_win32_key_event, should_end_edit_on_kill_focus, win32_char_to_slint_text,
+    win32_dlg_code, win32_vk_to_slint_text,
 };
 
 use crate::bridge::SharedAudioBridge;
@@ -33,9 +37,20 @@ pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
     platform_type == b"HWND"
 }
 
+/// Shared UI-thread window state stored in `GWLP_USERDATA` for both the Slint canvas HWND
+/// and the hidden native `"EDIT"` child HWND used to trap DAW hotkeys during text entry.
+struct Win32WindowState {
+    hwnd: Hwnd,
+    edit_hwnd: Hwnd,
+    orig_edit_proc: usize,
+    prev_focus: Hwnd,
+    text_focus_active: bool,
+    surface: ViewSurface,
+}
+
 pub(crate) struct NativeWindow {
     hwnd: Hwnd,
-    surface_ptr: *mut ViewSurface,
+    state_ptr: *mut Win32WindowState,
 }
 
 // SAFETY: `NativeWindow` is only accessed on the DAW UI thread per VST3 `IPlugView` contract.
@@ -53,7 +68,6 @@ impl NativeWindow {
         register_window_class(h_instance);
 
         let surface = ViewSurface::new(width, height, bridge)?;
-        let surface_ptr = Box::into_raw(Box::new(surface));
 
         // SAFETY: `CLASS_NAME` is a registered UTF-16 null-terminated class name and
         // `parent` is a valid Win32 parent HWND provided by the VST3 host.
@@ -75,31 +89,69 @@ impl NativeWindow {
         };
 
         if hwnd.is_null() {
-            // SAFETY: Window creation failed, so `surface_ptr` is uniquely owned here.
-            unsafe { drop(Box::from_raw(surface_ptr)) };
             return None;
         }
 
-        // SAFETY: `hwnd` is our newly created child window and `surface_ptr` lives until `destroy`.
+        // Create an off-screen native Win32 "EDIT" child control inside `hwnd`.
+        // Hosts like Cakewalk inspect `GetClassName(GetFocus()) == "Edit"` and `WM_GETDLGCODE`
+        // to suspend global DAW hotkeys while typing into plugin text inputs.
+        // SAFETY: `EDIT_CLASS_NAME` is the built-in Win32 EDIT class and `hwnd` is live.
+        let edit_hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                EDIT_CLASS_NAME.as_ptr(),
+                ptr::null(),
+                WS_CHILD | ES_AUTOHSCROLL,
+                -16,
+                -16,
+                1,
+                1,
+                hwnd,
+                ptr::null_mut(),
+                h_instance,
+                ptr::null_mut(),
+            )
+        };
+
+        let state_ptr = Box::into_raw(Box::new(Win32WindowState {
+            hwnd,
+            edit_hwnd,
+            orig_edit_proc: 0,
+            prev_focus: ptr::null_mut(),
+            text_focus_active: false,
+            surface,
+        }));
+
+        // SAFETY: `hwnd` and `edit_hwnd` are newly created child windows on this UI thread,
+        // and `state_ptr` stays valid until detached in `destroy`.
         unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, surface_ptr as isize);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+            if !edit_hwnd.is_null() {
+                SetWindowLongPtrW(edit_hwnd, GWLP_USERDATA, state_ptr as isize);
+                let prev_proc = SetWindowLongPtrW(
+                    edit_hwnd,
+                    GWLP_WNDPROC,
+                    (edit_wnd_proc as *const () as usize).cast_signed(),
+                );
+                (*state_ptr).orig_edit_proc = prev_proc.cast_unsigned();
+            }
             DragAcceptFiles(hwnd, 1);
             SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, ptr::null());
             InvalidateRect(hwnd, ptr::null(), 0);
         }
 
-        Some(Self { hwnd, surface_ptr })
+        Some(Self { hwnd, state_ptr })
     }
 
     pub(crate) fn resize(&mut self, width: i32, height: i32) {
-        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+        if self.hwnd.is_null() || self.state_ptr.is_null() {
             return;
         }
         let w = width.max(1);
         let h = height.max(1);
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        surface.resize(w, h);
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        state.surface.resize(w, h);
 
         // SAFETY: `hwnd` is a live child window owned by this `NativeWindow`.
         unsafe {
@@ -116,61 +168,94 @@ impl NativeWindow {
         }
     }
 
-    pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
-        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+    #[must_use]
+    pub(crate) fn is_text_input_active(&self) -> bool {
+        if self.hwnd.is_null() || self.state_ptr.is_null() {
             return false;
         }
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        let consumed = surface.on_key_pressed(text);
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        unsafe { (*self.state_ptr).surface.is_text_input_active() }
+    }
+
+    pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
+        if self.hwnd.is_null() || self.state_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let consumed = state.surface.on_key_pressed(text);
         if consumed {
-            // SAFETY: `self.hwnd` is live.
-            unsafe { invalidate(self.hwnd) };
+            // SAFETY: `state` and `self.hwnd` are live on the UI thread.
+            unsafe {
+                sync_text_input_focus(state);
+                invalidate(self.hwnd);
+            }
         }
         consumed
     }
 
     pub(crate) fn on_key_released(&mut self, text: &str) -> bool {
-        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+        if self.hwnd.is_null() || self.state_ptr.is_null() {
             return false;
         }
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        let consumed = surface.on_key_released(text);
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let consumed = state.surface.on_key_released(text);
         if consumed {
-            // SAFETY: `self.hwnd` is live.
-            unsafe { invalidate(self.hwnd) };
+            // SAFETY: `state` and `self.hwnd` are live on the UI thread.
+            unsafe {
+                sync_text_input_focus(state);
+                invalidate(self.hwnd);
+            }
         }
         consumed
     }
 
     pub(crate) fn on_focus_lost(&mut self) {
-        if self.hwnd.is_null() || self.surface_ptr.is_null() {
+        if self.hwnd.is_null() || self.state_ptr.is_null() {
             return;
         }
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        if surface.on_focus_lost() {
-            // SAFETY: `self.hwnd` is live.
-            unsafe { invalidate(self.hwnd) };
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let changed = state.surface.on_focus_lost();
+        // SAFETY: `state` and `self.hwnd` are live on the UI thread.
+        unsafe {
+            release_edit_focus_trap_without_stealing(state);
+            if changed {
+                invalidate(self.hwnd);
+            }
         }
     }
 
     pub(crate) fn destroy(&mut self) {
         if !self.hwnd.is_null() {
-            // SAFETY: Detach `GWLP_USERDATA` before destroying `hwnd` so `wnd_proc` cannot
-            // access `surface_ptr` during `WM_DESTROY` / `WM_NCDESTROY`.
+            // SAFETY: Detach `GWLP_USERDATA` and restore the subclassed edit proc before
+            // destroying windows so neither `wnd_proc` nor `edit_wnd_proc` can access `state_ptr`.
             unsafe {
+                if !self.state_ptr.is_null() {
+                    let state = &mut *self.state_ptr;
+                    if !state.edit_hwnd.is_null() {
+                        SetWindowLongPtrW(state.edit_hwnd, GWLP_USERDATA, 0);
+                        if state.orig_edit_proc != 0 {
+                            SetWindowLongPtrW(
+                                state.edit_hwnd,
+                                GWLP_WNDPROC,
+                                state.orig_edit_proc.cast_signed(),
+                            );
+                        }
+                        state.edit_hwnd = ptr::null_mut();
+                    }
+                }
                 KillTimer(self.hwnd, TIMER_ID);
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(self.hwnd);
             }
             self.hwnd = ptr::null_mut();
         }
-        if !self.surface_ptr.is_null() {
-            // SAFETY: `hwnd` is destroyed and `GWLP_USERDATA` is cleared, so `surface_ptr` is unique.
-            unsafe { drop(Box::from_raw(self.surface_ptr)) };
-            self.surface_ptr = ptr::null_mut();
+        if !self.state_ptr.is_null() {
+            // SAFETY: Both HWNDs are detached/destroyed, so `state_ptr` is uniquely owned here.
+            unsafe { drop(Box::from_raw(self.state_ptr)) };
+            self.state_ptr = ptr::null_mut();
         }
     }
 }
@@ -295,41 +380,207 @@ unsafe fn invalidate(hwnd: Hwnd) {
     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
 }
 
-fn win32_vk_to_slint_text(vk: usize) -> Option<String> {
-    let key = match vk {
-        VK_BACK => Key::Backspace,
-        VK_TAB => Key::Tab,
-        VK_RETURN => Key::Return,
-        VK_ESCAPE => Key::Escape,
-        VK_END => Key::End,
-        VK_HOME => Key::Home,
-        VK_LEFT => Key::LeftArrow,
-        VK_RIGHT => Key::RightArrow,
-        VK_DELETE => Key::Delete,
-        _ => return None,
+/// Synchronizes Win32 keyboard focus with Slint's active text-input state by focusing
+/// our off-screen native `"EDIT"` child HWND while typing and restoring host focus when done.
+unsafe fn sync_text_input_focus(state: &mut Win32WindowState) {
+    let target = if state.edit_hwnd.is_null() {
+        state.hwnd
+    } else {
+        state.edit_hwnd
     };
-    Some(String::from(char::from(key)))
+    let active = state.surface.is_text_input_active();
+
+    if active {
+        if !state.text_focus_active {
+            state.text_focus_active = true;
+            if !state.edit_hwnd.is_null() {
+                // SAFETY: `state.edit_hwnd` is a live child window of `state.hwnd`.
+                unsafe { ShowWindow(state.edit_hwnd, SW_SHOWNA) };
+            }
+        }
+        // SAFETY: `GetFocus` and `SetFocus` are safe UI-thread Win32 calls on live HWNDs.
+        let current = unsafe { GetFocus() };
+        if current != target {
+            // SAFETY: `target` is live and visible.
+            let prev = unsafe { SetFocus(target) };
+            if !prev.is_null() && prev != state.hwnd && prev != state.edit_hwnd {
+                state.prev_focus = prev;
+            }
+        }
+    } else if state.text_focus_active {
+        state.text_focus_active = false;
+        // SAFETY: `GetFocus` and `IsWindow` are safe Win32 UI-thread queries.
+        let current = unsafe { GetFocus() };
+        let restore_target = if !state.prev_focus.is_null()
+            // SAFETY: `IsWindow` validates that the cached host HWND is still alive.
+            && unsafe { IsWindow(state.prev_focus) } != 0
+        {
+            state.prev_focus
+        } else {
+            // SAFETY: `state.hwnd` is live.
+            unsafe { GetParent(state.hwnd) }
+        };
+        state.prev_focus = ptr::null_mut();
+
+        if (current == state.edit_hwnd || current == state.hwnd) && !restore_target.is_null() {
+            // SAFETY: `restore_target` is a live host HWND so DAW shortcuts resume immediately.
+            unsafe { SetFocus(restore_target) };
+        }
+        if !state.edit_hwnd.is_null() {
+            // SAFETY: `state.edit_hwnd` is live; hide it so it stays out of focus traversal.
+            unsafe { ShowWindow(state.edit_hwnd, SW_HIDE) };
+        }
+    }
 }
 
-fn win32_char_to_slint_text(code: usize) -> Option<String> {
-    let ch = char::from_u32(u32::try_from(code).ok()?)?;
-    (!ch.is_control()).then(|| String::from(ch))
+/// Hides the `"EDIT"` focus trap after focus moved to an external window without stealing focus back.
+unsafe fn release_edit_focus_trap_without_stealing(state: &mut Win32WindowState) {
+    state.text_focus_active = false;
+    state.prev_focus = ptr::null_mut();
+    if !state.edit_hwnd.is_null() {
+        // SAFETY: `state.edit_hwnd` is live.
+        unsafe { ShowWindow(state.edit_hwnd, SW_HIDE) };
+    }
 }
 
-unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
-    // SAFETY: `GWLP_USERDATA` holds either 0 or our live `*mut ViewSurface`.
-    let surface_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ViewSurface;
-    if surface_ptr.is_null() {
+/// Handles `WM_KEYDOWN`, `WM_KEYUP`, and `WM_CHAR` identically for both `hwnd` and `edit_hwnd`.
+/// Returns `Some(0)` when consumed so hosts do not run global DAW accelerators.
+unsafe fn handle_key_message(
+    state: &mut Win32WindowState,
+    msg: u32,
+    wparam: usize,
+) -> Option<isize> {
+    let active_before = state.surface.is_text_input_active();
+    match msg {
+        WM_KEYDOWN => {
+            if let Some(text) = win32_vk_to_slint_text(wparam)
+                && state.surface.on_key_pressed(&text)
+            {
+                // SAFETY: `state` and `state.hwnd` are live.
+                unsafe {
+                    sync_text_input_focus(state);
+                    invalidate(state.hwnd);
+                }
+                return Some(0);
+            }
+            should_consume_win32_key_event(active_before, wparam).then_some(0)
+        }
+        WM_KEYUP => {
+            if let Some(text) = win32_vk_to_slint_text(wparam)
+                && state.surface.on_key_released(&text)
+            {
+                // SAFETY: `state` and `state.hwnd` are live.
+                unsafe {
+                    sync_text_input_focus(state);
+                    invalidate(state.hwnd);
+                }
+                return Some(0);
+            }
+            should_consume_win32_key_event(active_before, wparam).then_some(0)
+        }
+        WM_CHAR => {
+            if let Some(text) = win32_char_to_slint_text(wparam)
+                && state.surface.on_key_pressed(&text)
+            {
+                let _ = state.surface.on_key_released(&text);
+                // SAFETY: `state` and `state.hwnd` are live.
+                unsafe {
+                    sync_text_input_focus(state);
+                    invalidate(state.hwnd);
+                }
+                return Some(0);
+            }
+            // Suppress native EDIT control default beeps for Return/Escape/Ctrl+char while active.
+            active_before.then_some(0)
+        }
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn edit_wnd_proc(
+    hwnd: Hwnd,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    // SAFETY: `GWLP_USERDATA` holds either 0 or our live `*mut Win32WindowState`.
+    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Win32WindowState;
+    if state_ptr.is_null() {
         // SAFETY: Forward messages before attachment or after detachment to Win32 default handler.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    // SAFETY: `surface_ptr` is non-null and valid for the lifetime of `hwnd` on the UI thread.
-    let surface = unsafe { &mut *surface_ptr };
+    // SAFETY: `state_ptr` is non-null and valid for the lifetime of `hwnd` on the UI thread.
+    let state = unsafe { &mut *state_ptr };
+    let orig_proc = state.orig_edit_proc;
+
+    match msg {
+        WM_GETDLGCODE => win32_dlg_code(state.surface.is_text_input_active()),
+        WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
+            // SAFETY: `state` is live on the UI thread.
+            if let Some(res) = unsafe { handle_key_message(state, msg, wparam) } {
+                return res;
+            }
+            // Swallow control chars (e.g. trailing WM_CHAR 0x0D/0x1B right after Enter/Escape)
+            // so the hidden native EDIT control never emits a system beep.
+            if msg == WM_CHAR {
+                return 0;
+            }
+            if orig_proc != 0 {
+                // SAFETY: `orig_proc` is the saved Win32 EDIT window procedure for `hwnd`.
+                unsafe { CallWindowProcW(orig_proc, hwnd, msg, wparam, lparam) }
+            } else {
+                // SAFETY: Fallback to default Win32 window proc.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
+        WM_KILLFOCUS => {
+            if should_end_edit_on_kill_focus(wparam, state.hwnd as usize, state.edit_hwnd as usize)
+            {
+                let changed = state.surface.on_focus_lost();
+                // SAFETY: `state` and `state.hwnd` are live.
+                unsafe {
+                    release_edit_focus_trap_without_stealing(state);
+                    if changed {
+                        invalidate(state.hwnd);
+                    }
+                }
+            }
+            0
+        }
+        _ => {
+            if orig_proc != 0 {
+                // SAFETY: `orig_proc` is the saved Win32 EDIT window procedure for `hwnd`.
+                unsafe { CallWindowProcW(orig_proc, hwnd, msg, wparam, lparam) }
+            } else {
+                // SAFETY: Fallback to default Win32 window proc.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
+    // SAFETY: `GWLP_USERDATA` holds either 0 or our live `*mut Win32WindowState`.
+    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Win32WindowState;
+    if state_ptr.is_null() {
+        // SAFETY: Forward messages before attachment or after detachment to Win32 default handler.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    // SAFETY: `state_ptr` is non-null and valid for the lifetime of `hwnd` on the UI thread.
+    let state = unsafe { &mut *state_ptr };
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_GETDLGCODE => win32_dlg_code(state.surface.is_text_input_active()),
+        WM_SETFOCUS => {
+            if state.surface.is_text_input_active() && !state.edit_hwnd.is_null() {
+                // SAFETY: Forward focus into our native `"EDIT"` trap whenever text input is active.
+                unsafe { sync_text_input_focus(state) };
+            }
+            0
+        }
         WM_PAINT => {
-            let (pixels, w, h) = surface.present_pixels();
+            let (pixels, w, h) = state.surface.present_pixels();
             let mut ps = PaintStruct::default();
             // SAFETY: `BeginPaint` / `EndPaint` pair is required by Win32 inside `WM_PAINT`.
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
@@ -376,7 +627,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             0
         }
         WM_TIMER => {
-            if surface.on_timer(is_ctrl_down()) {
+            if state.surface.on_timer(is_ctrl_down()) {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
             }
@@ -385,7 +636,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         WM_MOUSEMOVE => {
             let (x, y) = decode_mouse_xy(lparam);
             let ctrl = (wparam & MK_CONTROL) != 0 || is_ctrl_down();
-            if surface.on_mouse_move(x, y, ctrl) {
+            if state.surface.on_mouse_move(x, y, ctrl) {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
             }
@@ -395,10 +646,12 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             let (x, y) = decode_mouse_xy(lparam);
             let ctrl = (wparam & MK_CONTROL) != 0 || is_ctrl_down();
             let shift = (wparam & MK_SHIFT) != 0 || is_shift_down();
-            let result = surface.on_mouse_down(x, y, ctrl, shift);
+            let result = state.surface.on_mouse_down(x, y, ctrl, shift);
+            // SAFETY: Synchronize edit focus trap if clicking outside committed/cancelled an edit.
+            unsafe { sync_text_input_focus(state) };
             if result.open_file_dialog {
                 if let Some(path) = open_wav_file_dialog(hwnd)
-                    && surface.load_file_into_selected_pad(&path)
+                    && state.surface.load_file_into_selected_pad(&path)
                 {
                     // SAFETY: `hwnd` is valid.
                     unsafe { invalidate(hwnd) };
@@ -416,60 +669,39 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         WM_LBUTTONUP => {
             // SAFETY: Release capture acquired on `WM_LBUTTONDOWN`.
             unsafe { ReleaseCapture() };
-            let dirty = surface.on_mouse_up();
-            if surface.is_text_input_active() {
-                // SAFETY: `hwnd` is valid; claim keyboard focus while inline rename is active.
-                unsafe { SetFocus(hwnd) };
-            }
+            let dirty = state.surface.on_mouse_up();
+            // SAFETY: Claim or release native `"EDIT"` keyboard focus to match text-input state.
+            unsafe { sync_text_input_focus(state) };
             if dirty {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
             }
             0
         }
-        WM_KEYDOWN => {
-            if let Some(text) = win32_vk_to_slint_text(wparam)
-                && surface.on_key_pressed(&text)
-            {
-                // SAFETY: `hwnd` is valid.
-                unsafe { invalidate(hwnd) };
-                return 0;
+        WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
+            // SAFETY: `state` is live on the UI thread.
+            if let Some(res) = unsafe { handle_key_message(state, msg, wparam) } {
+                return res;
             }
             // SAFETY: Forward unhandled keys to Win32 default handler.
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-        }
-        WM_KEYUP => {
-            if let Some(text) = win32_vk_to_slint_text(wparam)
-                && surface.on_key_released(&text)
-            {
-                // SAFETY: `hwnd` is valid.
-                unsafe { invalidate(hwnd) };
-                return 0;
-            }
-            // SAFETY: Forward unhandled keys to Win32 default handler.
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-        }
-        WM_CHAR => {
-            if let Some(text) = win32_char_to_slint_text(wparam)
-                && surface.on_key_pressed(&text)
-            {
-                let _ = surface.on_key_released(&text);
-                // SAFETY: `hwnd` is valid.
-                unsafe { invalidate(hwnd) };
-                return 0;
-            }
-            // SAFETY: Forward unhandled chars to Win32 default handler.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_KILLFOCUS => {
-            if surface.on_focus_lost() {
-                // SAFETY: `hwnd` is valid.
-                unsafe { invalidate(hwnd) };
+            if should_end_edit_on_kill_focus(wparam, state.hwnd as usize, state.edit_hwnd as usize)
+            {
+                let changed = state.surface.on_focus_lost();
+                // SAFETY: `state` and `hwnd` are live.
+                unsafe {
+                    release_edit_focus_trap_without_stealing(state);
+                    if changed {
+                        invalidate(hwnd);
+                    }
+                }
             }
             0
         }
         WM_CAPTURECHANGED => {
-            if surface.on_mouse_up() {
+            if state.surface.on_mouse_up() {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
             }
@@ -496,7 +728,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
                 if copied > 0 {
                     let path =
                         String::from_utf16_lossy(&buf[..usize::try_from(copied).unwrap_or(0)]);
-                    if surface.on_file_dropped(pt.x, pt.y, &path) {
+                    if state.surface.on_file_dropped(pt.x, pt.y, &path) {
                         // SAFETY: `hwnd` is valid.
                         unsafe { invalidate(hwnd) };
                     }

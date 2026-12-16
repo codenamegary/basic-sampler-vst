@@ -25,6 +25,11 @@ impl NativeWindow {
 
     pub(crate) fn resize(&mut self, _width: i32, _height: i32) {}
 
+    #[must_use]
+    pub(crate) fn is_text_input_active(&self) -> bool {
+        false
+    }
+
     pub(crate) fn on_key_pressed(&mut self, _text: &str) -> bool {
         false
     }

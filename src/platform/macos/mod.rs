@@ -153,6 +153,15 @@ impl NativeWindow {
         }
     }
 
+    #[must_use]
+    pub(crate) fn is_text_input_active(&self) -> bool {
+        if self.view.is_null() || self.surface_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        unsafe { (*self.surface_ptr).is_text_input_active() }
+    }
+
     pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
         if self.view.is_null() || self.surface_ptr.is_null() {
             return false;

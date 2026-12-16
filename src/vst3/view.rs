@@ -164,6 +164,8 @@ unsafe extern "system" fn view_on_wheel(_this: *mut c_void, _distance: f32) -> T
     K_RESULT_FALSE
 }
 
+const VST3_MOD_ALT: i16 = 1 << 1;
+
 fn vst3_key_to_slint_text(key: u16, key_code: i16) -> Option<String> {
     let mapped = match key_code {
         1 => Some(Key::Backspace),
@@ -176,6 +178,10 @@ fn vst3_key_to_slint_text(key: u16, key_code: i16) -> Option<String> {
         11 => Some(Key::LeftArrow),
         13 => Some(Key::RightArrow),
         22 => Some(Key::Delete),
+        24..=33 => {
+            let digit = u8::try_from(key_code - 24).ok()?;
+            return Some(String::from(char::from(b'0' + digit)));
+        }
         _ => None,
     };
     if let Some(k) = mapped {
@@ -194,19 +200,27 @@ fn vst3_key_to_slint_text(key: u16, key_code: i16) -> Option<String> {
     }
 }
 
+const fn should_trap_unmapped_vst3_key(text_input_active: bool, modifiers: i16) -> bool {
+    text_input_active && (modifiers & VST3_MOD_ALT) == 0
+}
+
 unsafe extern "system" fn view_on_key_down(
     this: *mut c_void,
     key: u16,
     key_code: i16,
-    _modifiers: i16,
+    modifiers: i16,
 ) -> TResult {
     // SAFETY: `this` is a live `SamplerView` called on the UI thread.
     let inner = unsafe { &mut *(*from_view(this)).inner.get() };
-    if let Some(ref mut win) = inner.window
-        && let Some(text) = vst3_key_to_slint_text(key, key_code)
-        && win.on_key_pressed(&text)
-    {
-        return K_RESULT_TRUE;
+    if let Some(ref mut win) = inner.window {
+        if let Some(text) = vst3_key_to_slint_text(key, key_code)
+            && win.on_key_pressed(&text)
+        {
+            return K_RESULT_TRUE;
+        }
+        if should_trap_unmapped_vst3_key(win.is_text_input_active(), modifiers) {
+            return K_RESULT_TRUE;
+        }
     }
     // Return K_RESULT_FALSE when idle so DAW transport/shortcut keys stay responsive.
     K_RESULT_FALSE
@@ -216,15 +230,19 @@ unsafe extern "system" fn view_on_key_up(
     this: *mut c_void,
     key: u16,
     key_code: i16,
-    _modifiers: i16,
+    modifiers: i16,
 ) -> TResult {
     // SAFETY: `this` is a live `SamplerView` called on the UI thread.
     let inner = unsafe { &mut *(*from_view(this)).inner.get() };
-    if let Some(ref mut win) = inner.window
-        && let Some(text) = vst3_key_to_slint_text(key, key_code)
-        && win.on_key_released(&text)
-    {
-        return K_RESULT_TRUE;
+    if let Some(ref mut win) = inner.window {
+        if let Some(text) = vst3_key_to_slint_text(key, key_code)
+            && win.on_key_released(&text)
+        {
+            return K_RESULT_TRUE;
+        }
+        if should_trap_unmapped_vst3_key(win.is_text_input_active(), modifiers) {
+            return K_RESULT_TRUE;
+        }
     }
     K_RESULT_FALSE
 }
@@ -358,10 +376,16 @@ mod tests {
             Some(String::from(char::from(Key::Delete)).as_str())
         );
         assert_eq!(vst3_key_to_slint_text(0, 7).as_deref(), Some(" "));
+        assert_eq!(vst3_key_to_slint_text(0, 24).as_deref(), Some("0"));
+        assert_eq!(vst3_key_to_slint_text(0, 33).as_deref(), Some("9"));
         assert_eq!(
             vst3_key_to_slint_text(u16::from(b'K'), 0).as_deref(),
             Some("K")
         );
         assert_eq!(vst3_key_to_slint_text(0, 0), None);
+
+        assert!(!should_trap_unmapped_vst3_key(false, 0));
+        assert!(should_trap_unmapped_vst3_key(true, 0));
+        assert!(!should_trap_unmapped_vst3_key(true, VST3_MOD_ALT));
     }
 }
