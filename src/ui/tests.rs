@@ -66,6 +66,15 @@ fn slint_ctrl_hold_recording_commits_sidechain_audio_onto_pad() {
 #[test]
 fn slint_zone_bar_edge_resize_and_body_move_work() {
     let bridge = Arc::new(SharedAudioBridge::new());
+    // Clear Pads 1..7 and widen Pad 0 to C2..C5 so the single row-0 zone bar spans x ~= 21..764.
+    for idx in 1..NUM_PADS {
+        bridge.clear_pad(idx);
+    }
+    bridge.update_pad_config(0, |c| {
+        c.low_note = 36;
+        c.root_note = 48;
+        c.high_note = 72;
+    });
     let mut surface =
         ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
     let _ = surface.present_pixels();
@@ -172,7 +181,7 @@ fn slint_inline_pad_title_rename_enter_escape_and_pad_switch() {
     assert!(!surface.is_text_input_active());
     let snap = bridge.snapshot_pads();
     assert_eq!(snap[0].name, "Bass");
-    assert_eq!(snap[1].name, "Pad 2");
+    assert_eq!(snap[1].name, "Snare");
 
     // Re-open title on Pad 2, type "Snare", then click empty chassis -> commits on click-away.
     assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
@@ -198,4 +207,105 @@ fn slint_inline_pad_title_rename_enter_escape_and_pad_switch() {
     assert!(surface.on_focus_lost());
     assert!(!surface.is_text_input_active());
     assert_eq!(bridge.snapshot_pads()[1].name, "Hat");
+}
+
+#[test]
+fn slint_preset_dirty_indicator_factory_save_block_and_save_as_flow() {
+    use slint::platform::Key;
+
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let _ = surface.present_pixels();
+
+    // 1. Starts clean on factory default preset.
+    assert_eq!(surface.preset_name(), "Default Drumkit");
+    assert!(surface.preset_is_factory());
+    assert!(!surface.preset_modified());
+    assert!(!surface.preset_menu_open());
+
+    // 2. Tweaking a pad control (renaming Pad 1 via inline title editor) marks the preset modified.
+    let title_x = 390;
+    let title_y = 71;
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    for ch in ["S", "u", "b"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+    let enter = String::from(char::from(Key::Return));
+    assert!(surface.on_key_pressed(&enter));
+    assert!(surface.on_key_released(&enter));
+    assert!(surface.preset_modified());
+    assert_eq!(bridge.snapshot_pads()[0].name, "Sub");
+
+    // 3. Clicking Save while on the factory default preset is blocked and keeps dirty state.
+    let save_x = 385;
+    let bar_mid_y = 23;
+    assert!(surface.on_mouse_down(save_x, bar_mid_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.preset_modified());
+    assert!(surface.preset_is_factory());
+    assert!(
+        surface.status_text().to_lowercase().contains("read-only"),
+        "expected read-only status, got {}",
+        surface.status_text()
+    );
+
+    // 4. Clicking Save As opens inline naming inside the preset OLED bar.
+    let save_as_x = 444;
+    assert!(
+        surface
+            .on_mouse_down(save_as_x, bar_mid_y, false, false)
+            .dirty
+    );
+    assert!(surface.on_mouse_up());
+    assert!(surface.is_text_input_active());
+
+    for ch in ["F", "u", "n", "k", " ", "K", "i", "t"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+    assert!(surface.on_key_pressed(&enter));
+    assert!(surface.on_key_released(&enter));
+    assert!(!surface.is_text_input_active());
+    assert_eq!(surface.preset_name(), "Funk Kit");
+    assert!(!surface.preset_is_factory());
+    assert!(!surface.preset_modified());
+
+    // 5. Modifying the user preset lights the dirty indicator, and Save clears it.
+    assert!(surface.on_mouse_down(title_x, title_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    for ch in ["8", "0", "8"] {
+        assert!(surface.on_key_pressed(ch));
+        assert!(surface.on_key_released(ch));
+    }
+    assert!(surface.on_key_pressed(&enter));
+    assert!(surface.on_key_released(&enter));
+    assert!(surface.preset_modified());
+
+    assert!(surface.on_mouse_down(save_x, bar_mid_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(!surface.preset_modified());
+    assert!(surface.status_text().contains("Funk Kit"));
+
+    // 6. Stepping back to Default Drumkit restores original "Kick" pad name from backend.
+    let prev_x = 125;
+    assert!(surface.on_mouse_down(prev_x, bar_mid_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert_eq!(surface.preset_name(), "Default Drumkit");
+    assert!(surface.preset_is_factory());
+    assert!(!surface.preset_modified());
+    assert_eq!(bridge.snapshot_pads()[0].name, "Kick");
+
+    // 7. Opening and dismissing the preset dropdown overlay works cleanly.
+    let oled_x = 230;
+    assert!(surface.on_mouse_down(oled_x, bar_mid_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(surface.preset_menu_open());
+
+    // Click outside the menu on empty chassis to dismiss it.
+    assert!(surface.on_mouse_down(700, 200, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(!surface.preset_menu_open());
 }

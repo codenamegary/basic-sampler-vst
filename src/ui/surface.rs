@@ -166,7 +166,7 @@ impl ViewSurface {
 
     #[must_use]
     pub(crate) fn is_text_input_active(&self) -> bool {
-        self.window.get_editing_pad_name()
+        self.window.get_editing_pad_name() || self.window.get_editing_preset_name()
     }
 
     pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
@@ -204,6 +204,7 @@ impl ViewSurface {
             return false;
         }
         self.window.invoke_commit_pad_rename();
+        self.window.invoke_cancel_preset_edit();
         self.dirty = true;
         true
     }
@@ -239,6 +240,31 @@ impl ViewSurface {
     #[cfg(test)]
     pub(super) fn zone_cursor_mode(&self) -> i32 {
         self.window.get_zone_cursor_mode()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preset_name(&self) -> String {
+        self.window.get_preset_name().to_string()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preset_modified(&self) -> bool {
+        self.window.get_preset_modified()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preset_is_factory(&self) -> bool {
+        self.window.get_preset_is_factory()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preset_menu_open(&self) -> bool {
+        self.window.get_preset_menu_open()
+    }
+
+    #[cfg(test)]
+    pub(super) fn status_text(&self) -> String {
+        self.window.get_status_text().to_string()
     }
 
     fn render_now(&mut self) {

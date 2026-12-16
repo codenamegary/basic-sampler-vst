@@ -5,7 +5,48 @@ export component TopBar inherits Rectangle {
     in property <string> status-text: "";
     in property <bool> recording: false;
 
+    in property <string> preset-name: "Default Drumkit";
+    in property <bool> preset-modified: false;
+    in property <bool> preset-is-factory: true;
+    in property <bool> can-step-presets: false;
+    in property <bool> preset-menu-open: false;
+    in-out property <bool> editing-preset-name: false;
+    in-out property <string> preset-edit-tag: "SAVE AS";
+    in-out property <string> preset-draft-name: "";
+
     callback stop-all();
+    callback preset-prev();
+    callback preset-next();
+    callback preset-toggle-menu();
+    callback preset-save();
+    callback preset-save-as();
+    callback preset-name-committed(string);
+    callback preset-name-cancelled();
+    callback editing-finished();
+
+    public function begin-preset-edit(tag: string, initial: string) {
+        root.preset-edit-tag = tag;
+        root.preset-draft-name = initial;
+        root.editing-preset-name = true;
+        preset-name-input.focus();
+        preset-name-input.select-all();
+    }
+
+    public function commit-preset-edit() {
+        if (root.editing-preset-name) {
+            root.editing-preset-name = false;
+            root.preset-name-committed(root.preset-draft-name);
+            root.editing-finished();
+        }
+    }
+
+    public function cancel-preset-edit() {
+        if (root.editing-preset-name) {
+            root.editing-preset-name = false;
+            root.preset-name-cancelled();
+            root.editing-finished();
+        }
+    }
 
     height: 46px;
     background: @linear-gradient(180deg, Theme.header-top 0%, Theme.header-bottom 100%);
@@ -16,29 +57,309 @@ export component TopBar inherits Rectangle {
         spacing: 12px;
         alignment: space-between;
 
-        // Hardware badge & model name
+        // Left cluster: Hardware badge + machined divider + Preset strip
         HorizontalLayout {
-            spacing: 9px;
+            spacing: 8px;
             alignment: start;
 
-            Rectangle {
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                y: (parent.height - self.height) / 2;
-                background: root.recording ? Theme.rec-bright : Theme.signal-orange;
-                border-width: 1px;
-                border-color: #00000028;
+            // Hardware badge & model name
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.recording ? Theme.rec-bright : Theme.signal-orange;
+                    border-width: 1px;
+                    border-color: #00000028;
+                }
+
+                Text {
+                    text: "Sampler";
+                    font-family: Theme.font-sans;
+                    font-size: 16px;
+                    font-weight: 700;
+                    letter-spacing: -0.3px;
+                    color: Theme.ink-primary;
+                    vertical-alignment: center;
+                }
             }
 
-            Text {
-                text: "Sampler";
-                font-family: Theme.font-sans;
-                font-size: 16px;
-                font-weight: 700;
-                letter-spacing: -0.3px;
-                color: Theme.ink-primary;
-                vertical-alignment: center;
+            // Machined vertical groove divider
+            Rectangle {
+                width: 2px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                background: transparent;
+
+                Rectangle {
+                    x: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.groove-dark;
+                }
+                Rectangle {
+                    x: 1px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.groove-light;
+                }
+            }
+
+            // Preset selector strip: [<] [● OLED Preset ▾] [>] [Save] [Save As]
+            HorizontalLayout {
+                spacing: 3px;
+                alignment: start;
+
+                HardwareButton {
+                    label: "‹";
+                    compact: true;
+                    icon-only: true;
+                    width: 22px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    disabled: !root.can-step-presets;
+                    clicked => {
+                        if (root.can-step-presets) {
+                            root.cancel-preset-edit();
+                            root.preset-prev();
+                        }
+                    }
+                }
+
+                // Recessed OLED preset display + inline naming input
+                oled := Rectangle {
+                    width: 192px;
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    clip: true;
+                    background: Theme.screen-bg;
+                    border-width: 1.5px;
+                    border-color: root.editing-preset-name
+                        ? Theme.led-amber
+                        : (root.preset-menu-open
+                            ? #525968
+                            : (oled-touch.has-hover ? #3D4350 : Theme.screen-bezel));
+
+                    // Subtle recessed top inner shadow
+                    Rectangle {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: 1px;
+                        background: #00000044;
+                    }
+
+                    // Inline naming editor (always mounted so focus()/select-all() work synchronously)
+                    preset-edit-scope := FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+                        visible: root.editing-preset-name;
+
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape && root.editing-preset-name) {
+                                root.cancel-preset-edit();
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 6px;
+                            spacing: 5px;
+
+                            Rectangle {
+                                height: 15px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 3px;
+                                background: Theme.led-amber;
+
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    Text {
+                                        text: root.preset-edit-tag;
+                                        font-family: Theme.font-sans;
+                                        font-size: 7.5px;
+                                        font-weight: 700;
+                                        color: #1A1D21;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            preset-name-input := TextInput {
+                                horizontal-stretch: 1;
+                                height: parent.height;
+                                visible: root.editing-preset-name;
+                                read-only: !root.editing-preset-name;
+                                single-line: true;
+                                text <=> root.preset-draft-name;
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: #FFFFFF;
+                                selection-background-color: Theme.led-amber;
+                                selection-foreground-color: #1A1D21;
+                                vertical-alignment: center;
+
+                                accepted => {
+                                    root.commit-preset-edit();
+                                }
+
+                                changed has-focus => {
+                                    if (!self.has-focus && root.editing-preset-name) {
+                                        root.cancel-preset-edit();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Normal display mode: dirty LED + preset name + factory badge + chevron
+                    if !root.editing-preset-name: HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 7px;
+                        spacing: 5px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 5px;
+                            horizontal-stretch: 1;
+
+                            // Dedicated modified/dirty LED with glow halo
+                            Rectangle {
+                                width: 11px;
+                                height: 11px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 5.5px;
+                                background: root.preset-modified ? Theme.led-amber-glow : transparent;
+
+                                Rectangle {
+                                    x: 2px;
+                                    y: 2px;
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: root.preset-modified ? Theme.led-amber : #343942;
+                                    border-width: 1px;
+                                    border-color: root.preset-modified ? #FFB88088 : #14171B;
+                                }
+                            }
+
+                            Text {
+                                text: root.preset-modified ? root.preset-name + " *" : root.preset-name;
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: root.preset-modified ? #FFD8B8 : Theme.screen-ink;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: end;
+
+                            if root.preset-is-factory: Rectangle {
+                                height: 14px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 3px;
+                                background: #262B33;
+                                border-width: 1px;
+                                border-color: #3A414E;
+
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    Text {
+                                        text: "LOCK";
+                                        font-family: Theme.font-sans;
+                                        font-size: 7.5px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.3px;
+                                        color: #9DA5B4;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: root.preset-menu-open ? "▴" : "▾";
+                                font-family: Theme.font-sans;
+                                font-size: 10px;
+                                color: Theme.screen-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    oled-touch := TouchArea {
+                        visible: !root.editing-preset-name;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.preset-toggle-menu();
+                        }
+                    }
+                }
+
+                HardwareButton {
+                    label: "›";
+                    compact: true;
+                    icon-only: true;
+                    width: 22px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    disabled: !root.can-step-presets;
+                    clicked => {
+                        if (root.can-step-presets) {
+                            root.cancel-preset-edit();
+                            root.preset-next();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 3px;
+                    background: transparent;
+                }
+
+                HardwareButton {
+                    label: "Save";
+                    compact: true;
+                    min-width: 48px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    disabled: root.preset-is-factory;
+                    has-led: !root.preset-is-factory;
+                    led-color: Theme.led-amber;
+                    active: root.preset-modified && !root.preset-is-factory;
+                    clicked => {
+                        root.cancel-preset-edit();
+                        root.preset-save();
+                    }
+                }
+
+                HardwareButton {
+                    label: "Save As";
+                    compact: true;
+                    min-width: 56px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    has-led: root.preset-is-factory && root.preset-modified;
+                    led-color: Theme.led-amber;
+                    active: root.preset-is-factory && root.preset-modified;
+                    clicked => {
+                        root.preset-save-as();
+                    }
+                }
             }
         }
 
@@ -74,6 +395,7 @@ export component TopBar inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 height: 26px;
                 clicked => {
+                    root.cancel-preset-edit();
                     root.stop-all();
                 }
             }
