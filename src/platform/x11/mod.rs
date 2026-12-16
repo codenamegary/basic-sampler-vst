@@ -6,7 +6,7 @@ mod runloop;
 
 use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::io::ErrorKind;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::Arc;
 
@@ -22,8 +22,8 @@ use ffi::{
     XSetWindowAttributes, XWindowAttributes, Z_PIXMAP,
 };
 use protocol::{
-    decode_xdnd_root_xy, pack_pixels_for_x11, parse_file_dialog_output, parse_xdnd_uri_list,
-    x11_key_to_slint_text,
+    decode_xdnd_root_xy, open_url_with, pack_pixels_for_x11, parse_file_dialog_output,
+    parse_xdnd_uri_list, x11_key_to_slint_text,
 };
 use runloop::RunLoopRegistration;
 
@@ -33,6 +33,19 @@ use crate::ui::ViewSurface;
 #[must_use]
 pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
     platform_type == b"X11EmbedWindowID"
+}
+
+/// Opens `url` in the default browser on the UI thread, ignoring failures silently.
+pub(crate) fn open_url(url: &str) {
+    open_url_with(url, |bin, args| {
+        Command::new(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    });
 }
 
 struct XdndAtoms {
@@ -241,6 +254,9 @@ impl X11State {
                 }
                 self.ctrl_down = (ev.state & CONTROL_MASK) != 0;
                 let dirty = self.surface.on_mouse_up();
+                if let Some(url) = self.surface.take_pending_url() {
+                    open_url(url);
+                }
                 if self.surface.is_text_input_active() {
                     // SAFETY: `self.display` and `self.window` are live; ensure focus after click-to-edit.
                     unsafe {

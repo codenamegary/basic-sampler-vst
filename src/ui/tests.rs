@@ -246,11 +246,6 @@ fn slint_preset_dirty_indicator_factory_save_block_and_save_as_flow() {
     assert!(surface.on_mouse_up());
     assert!(surface.preset_modified());
     assert!(surface.preset_is_factory());
-    assert!(
-        surface.status_text().to_lowercase().contains("read-only"),
-        "expected read-only status, got {}",
-        surface.status_text()
-    );
 
     // 4. Clicking Save As opens inline naming inside the preset OLED bar.
     let save_as_x = 444;
@@ -287,7 +282,6 @@ fn slint_preset_dirty_indicator_factory_save_block_and_save_as_flow() {
     assert!(surface.on_mouse_down(save_x, bar_mid_y, false, false).dirty);
     assert!(surface.on_mouse_up());
     assert!(!surface.preset_modified());
-    assert!(surface.status_text().contains("Funk Kit"));
 
     // 6. Stepping back to Default Drumkit restores original "Kick" pad name from backend.
     let prev_x = 125;
@@ -308,4 +302,146 @@ fn slint_preset_dirty_indicator_factory_save_block_and_save_as_flow() {
     assert!(surface.on_mouse_down(700, 200, false, false).dirty);
     assert!(surface.on_mouse_up());
     assert!(!surface.preset_menu_open());
+}
+
+#[test]
+fn slint_sidechain_led_syncs_with_aux_bus_and_opens_help_url() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let bridge = Arc::new(SharedAudioBridge::new());
+    bridge.set_diag_input_active(1, false);
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let opened: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let opened_cb = Rc::clone(&opened);
+    surface.set_url_opener(move |url| opened_cb.borrow_mut().push(url.to_string()));
+    let _ = surface.present_pixels();
+
+    // Starts dark when aux bus 1 is inactive; idle timer reports no change.
+    assert!(!surface.sidechain_active());
+    assert!(!surface.on_timer(false));
+
+    // Clicking SIDECHAIN LED while dark opens the wiki help page.
+    let led_x = 885;
+    let bar_mid_y = 23;
+    assert!(surface.on_mouse_down(led_x, bar_mid_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert_eq!(opened.borrow().as_slice(), &[SIDECHAIN_HELP_URL]);
+
+    // Host activating aux bus 1 flips sidechain_active on the next timer tick.
+    bridge.set_diag_input_active(1, true);
+    assert!(surface.on_timer(false));
+    assert!(surface.sidechain_active());
+    assert!(!surface.on_timer(false));
+
+    // Clicking SIDECHAIN LED while green also opens the wiki help page.
+    assert!(surface.on_mouse_down(led_x, bar_mid_y, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert_eq!(
+        opened.borrow().as_slice(),
+        &[SIDECHAIN_HELP_URL, SIDECHAIN_HELP_URL]
+    );
+
+    // Main input bus 0 toggling does not affect the aux bus 1 indicator.
+    bridge.set_diag_input_active(0, false);
+    assert!(!surface.on_timer(false));
+    assert!(surface.sidechain_active());
+
+    // Host deactivating aux bus 1 flips sidechain_active back to dark on the next tick.
+    bridge.set_diag_input_active(1, false);
+    assert!(surface.on_timer(false));
+    assert!(!surface.sidechain_active());
+}
+
+#[test]
+fn slint_recording_waveform_led_blinks_at_about_2hz_and_resets_on_stop() {
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let _ = surface.present_pixels();
+
+    // Idle: recording and blink LED are off.
+    assert!(!surface.recording());
+    assert!(!surface.recording_blink_on());
+    assert!(!surface.on_timer(false));
+    assert!(!surface.recording_blink_on());
+
+    // Start recording Pad 1 via Ctrl+click: LED turns on immediately.
+    assert!(surface.on_mouse_down(80, 125, true, false).dirty);
+    assert!(surface.recording());
+    assert!(surface.recording_blink_on());
+
+    // At 40ms per tick, 6 ticks = 240ms half-period (480ms full cycle ~= 2.08 Hz).
+    for _ in 0..5 {
+        assert!(surface.on_timer(true));
+        assert!(surface.recording_blink_on());
+    }
+    assert!(surface.on_timer(true));
+    assert!(!surface.recording_blink_on());
+
+    for _ in 0..5 {
+        assert!(surface.on_timer(true));
+        assert!(!surface.recording_blink_on());
+    }
+    assert!(surface.on_timer(true));
+    assert!(surface.recording_blink_on());
+
+    // Advance into the off half-cycle, then release -> recording and LED turn off.
+    for _ in 0..6 {
+        assert!(surface.on_timer(true));
+    }
+    assert!(!surface.recording_blink_on());
+    assert!(surface.on_mouse_up());
+    assert!(!surface.recording());
+    assert!(!surface.recording_blink_on());
+
+    // Starting a new recording resets blink phase to lit immediately.
+    assert!(surface.on_mouse_down(80, 125, true, false).dirty);
+    assert!(surface.recording());
+    assert!(surface.recording_blink_on());
+    assert!(surface.on_mouse_up());
+}
+
+#[test]
+fn sidechain_click_reentrant_timer_does_not_panic() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let state_handle = surface.state_handle();
+    let reentered = Rc::new(RefCell::new(false));
+    let reentered_cb = Rc::clone(&reentered);
+    surface.set_url_opener(move |_url| {
+        // Simulates Win32 ShellExecuteW pumping WM_TIMER on the UI thread before returning.
+        let _ = state_handle.borrow_mut().on_timer(false);
+        *reentered_cb.borrow_mut() = true;
+    });
+    let _ = surface.present_pixels();
+
+    assert!(surface.on_mouse_down(885, 23, false, false).dirty);
+    assert!(surface.on_mouse_up());
+    assert!(*reentered.borrow());
+}
+
+#[test]
+fn view_surface_defers_sidechain_url_open_until_after_mouse_up() {
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let _ = surface.present_pixels();
+
+    assert!(!surface.has_pending_url());
+    assert_eq!(surface.take_pending_url(), None);
+
+    // Clicking SIDECHAIN queues the URL instead of invoking OS APIs inside Slint dispatch_event.
+    assert!(surface.on_mouse_down(885, 23, false, false).dirty);
+    assert!(!surface.has_pending_url());
+    assert!(surface.on_mouse_up());
+    assert!(surface.has_pending_url());
+    assert_eq!(surface.take_pending_url(), Some(SIDECHAIN_HELP_URL));
+    assert!(!surface.has_pending_url());
+    assert_eq!(surface.take_pending_url(), None);
 }

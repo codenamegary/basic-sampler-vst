@@ -12,6 +12,10 @@ pub(crate) fn is_platform_type_supported(_platform_type: &[u8]) -> bool {
     false
 }
 
+/// No-op URL opener for targets without a native GUI implementation.
+#[cfg(feature = "preview")]
+pub(crate) fn open_url(_url: &str) {}
+
 impl NativeWindow {
     pub(crate) fn create(
         _parent: *mut c_void,

@@ -194,11 +194,6 @@ impl SharedAudioBridge {
             .store(smoothed.to_bits(), Ordering::Relaxed);
     }
 
-    #[must_use]
-    pub(crate) fn input_peak(&self) -> f32 {
-        f32::from_bits(self.input_peak_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
-    }
-
     /// Pushes one stereo input frame from the real-time audio thread into the lock-free ring.
     #[inline]
     pub(crate) fn push_capture_frame(&self, left: f32, right: f32) {

@@ -16,13 +16,14 @@ use ffi::{
     GWLP_USERDATA, GWLP_WNDPROC, GetAsyncKeyState, GetFocus, GetModuleHandleExW, GetOpenFileNameW,
     GetParent, GetWindowLongPtrW, Hdrop, Hinstance, Hwnd, IDC_ARROW, InvalidateRect, IsWindow,
     KillTimer, LoadCursorW, MK_CONTROL, MK_SHIFT, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-    OFN_PATHMUSTEXIST, OpenFileNameW, PaintStruct, RegisterClassExW, ReleaseCapture, SRCCOPY,
-    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetCapture, SetFocus, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS,
-    VK_CONTROL, VK_SHIFT, WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND, WM_GETDLGCODE,
-    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETFOCUS, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES,
-    WS_VISIBLE, WinPoint, WndClassExW,
+    OFN_PATHMUSTEXIST, OPEN_VERB, OpenFileNameW, PaintStruct, PostMessageW, RegisterClassExW,
+    ReleaseCapture, SRCCOPY, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetCapture, SetFocus, SetTimer, SetWindowLongPtrW, SetWindowPos, ShellExecuteW, ShowWindow,
+    StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS, VK_CONTROL, VK_SHIFT, WM_APP_OPEN_URL,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WM_TIMER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE, WinPoint,
+    WndClassExW,
 };
 use protocol::{
     should_consume_win32_key_event, should_end_edit_on_kill_focus, win32_char_to_slint_text,
@@ -35,6 +36,26 @@ use crate::ui::ViewSurface;
 #[must_use]
 pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
     platform_type == b"HWND"
+}
+
+/// Opens `url` in the default browser on the UI thread, ignoring failures silently.
+pub(crate) fn open_url(url: &str) {
+    let mut wide_url = Vec::with_capacity(url.len() + 1);
+    wide_url.extend(url.encode_utf16());
+    wide_url.push(0);
+    // SAFETY: `OPEN_VERB` and `wide_url` are valid null-terminated UTF-16 strings;
+    // `ShellExecuteW` accepts null `hwnd`, parameters, and directory, and is called on the UI thread.
+    // Failure is silent by design (no status pill).
+    let _ = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            OPEN_VERB.as_ptr(),
+            wide_url.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
 }
 
 /// Shared UI-thread window state stored in `GWLP_USERDATA` for both the Slint canvas HWND
@@ -566,6 +587,47 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         // SAFETY: Forward messages before attachment or after detachment to Win32 default handler.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
+    if msg == WM_APP_OPEN_URL {
+        // Take the queued URL and release `&mut Win32WindowState` before calling `ShellExecuteW`,
+        // which pumps nested Win32 messages (`WM_TIMER`, `WM_PAINT`, `WM_KILLFOCUS`) on this thread.
+        let url = {
+            // SAFETY: `state_ptr` is non-null and valid on the UI thread prior to `ShellExecuteW`.
+            let state = unsafe { &mut *state_ptr };
+            state.surface.take_pending_url()
+        };
+        if let Some(url) = url {
+            open_url(url);
+        }
+        return 0;
+    }
+    if msg == WM_LBUTTONUP {
+        // Release capture before borrowing `state_ptr` because `ReleaseCapture` synchronously
+        // dispatches `WM_CAPTURECHANGED` back into `wnd_proc`.
+        // SAFETY: Matches `SetCapture` acquired on `WM_LBUTTONDOWN`.
+        unsafe { ReleaseCapture() };
+        // Re-read `GWLP_USERDATA` in case `WM_CAPTURECHANGED` detached the window.
+        // SAFETY: `GWLP_USERDATA` holds either 0 or our live `*mut Win32WindowState`.
+        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Win32WindowState;
+        if state_ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: `state_ptr` is non-null and valid on the UI thread.
+        let state = unsafe { &mut *state_ptr };
+        let dirty = state.surface.on_mouse_up();
+        let has_url = state.surface.has_pending_url();
+        // SAFETY: Claim or release native `"EDIT"` keyboard focus to match text-input state.
+        unsafe { sync_text_input_focus(state) };
+        if dirty {
+            // SAFETY: `hwnd` is valid.
+            unsafe { invalidate(hwnd) };
+        }
+        if has_url {
+            // SAFETY: `hwnd` is live; `WM_APP_OPEN_URL` runs top-level after this message returns.
+            // Failure is silent by design (no status pill).
+            let _ = unsafe { PostMessageW(hwnd, WM_APP_OPEN_URL, 0, 0) };
+        }
+        return 0;
+    }
     // SAFETY: `state_ptr` is non-null and valid for the lifetime of `hwnd` on the UI thread.
     let state = unsafe { &mut *state_ptr };
 
@@ -666,18 +728,6 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             }
             0
         }
-        WM_LBUTTONUP => {
-            // SAFETY: Release capture acquired on `WM_LBUTTONDOWN`.
-            unsafe { ReleaseCapture() };
-            let dirty = state.surface.on_mouse_up();
-            // SAFETY: Claim or release native `"EDIT"` keyboard focus to match text-input state.
-            unsafe { sync_text_input_focus(state) };
-            if dirty {
-                // SAFETY: `hwnd` is valid.
-                unsafe { invalidate(hwnd) };
-            }
-            0
-        }
         WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
             // SAFETY: `state` is live on the UI thread.
             if let Some(res) = unsafe { handle_key_message(state, msg, wparam) } {
@@ -701,9 +751,16 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             0
         }
         WM_CAPTURECHANGED => {
-            if state.surface.on_mouse_up() {
+            let dirty = state.surface.on_mouse_up();
+            let has_url = state.surface.has_pending_url();
+            if dirty {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
+            }
+            if has_url {
+                // SAFETY: `hwnd` is live; `WM_APP_OPEN_URL` runs top-level after this message returns.
+                // Failure is silent by design (no status pill).
+                let _ = unsafe { PostMessageW(hwnd, WM_APP_OPEN_URL, 0, 0) };
             }
             0
         }

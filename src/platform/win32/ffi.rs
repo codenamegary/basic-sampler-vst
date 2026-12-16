@@ -23,6 +23,7 @@ pub(super) const ES_AUTOHSCROLL: u32 = 0x0080;
 pub(super) const GWLP_WNDPROC: i32 = -4;
 pub(super) const GWLP_USERDATA: i32 = -21;
 pub(super) const SW_HIDE: i32 = 0;
+pub(super) const SW_SHOWNORMAL: i32 = 1;
 pub(super) const SW_SHOWNA: i32 = 8;
 pub(super) const SWP_NOZORDER: u32 = 0x0004;
 pub(super) const SWP_NOACTIVATE: u32 = 0x0010;
@@ -47,6 +48,8 @@ pub(super) const WM_LBUTTONDOWN: u32 = 0x0201;
 pub(super) const WM_LBUTTONUP: u32 = 0x0202;
 pub(super) const WM_CAPTURECHANGED: u32 = 0x0215;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
+const WM_APP: u32 = 0x8000;
+pub(super) const WM_APP_OPEN_URL: u32 = WM_APP + 1;
 
 pub(super) const VK_SHIFT: i32 = 0x10;
 pub(super) const VK_CONTROL: i32 = 0x11;
@@ -62,6 +65,9 @@ pub(super) const IDC_ARROW: usize = 32512;
 
 // UTF-16 null-terminated standard Win32 "EDIT" control class name
 pub(super) const EDIT_CLASS_NAME: &[u16] = &[b'E' as u16, b'D' as u16, b'I' as u16, b'T' as u16, 0];
+
+// UTF-16 null-terminated ShellExecuteW "open" verb
+pub(super) const OPEN_VERB: &[u16] = &[b'o' as u16, b'p' as u16, b'e' as u16, b'n' as u16, 0];
 
 // UTF-16 null-terminated window class name: "SamplerVst3ViewClass\0"
 pub(super) const CLASS_NAME: &[u16] = &[
@@ -249,6 +255,7 @@ unsafe extern "system" {
     pub(super) fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     pub(super) fn GetAsyncKeyState(vkey: i32) -> i16;
     pub(super) fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> *mut c_void;
+    pub(super) fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -276,6 +283,14 @@ unsafe extern "system" {
     pub(super) fn DragQueryPoint(hdrop: Hdrop, ppt: *mut WinPoint) -> i32;
     pub(super) fn DragQueryFileW(hdrop: Hdrop, i_file: u32, lpsz_file: *mut u16, cch: u32) -> u32;
     pub(super) fn DragFinish(hdrop: Hdrop);
+    pub(super) fn ShellExecuteW(
+        hwnd: Hwnd,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> Hinstance;
 }
 
 #[link(name = "kernel32")]

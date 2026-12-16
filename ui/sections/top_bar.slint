@@ -2,8 +2,7 @@ import { Theme } from "../theme.slint";
 import { HardwareButton } from "../components/button.slint";
 
 export component TopBar inherits Rectangle {
-    in property <string> status-text: "";
-    in property <bool> recording: false;
+    in property <bool> sidechain-active: false;
 
     in property <string> preset-name: "Default Drumkit";
     in property <bool> preset-modified: false;
@@ -14,6 +13,7 @@ export component TopBar inherits Rectangle {
     in-out property <string> preset-edit-tag: "SAVE AS";
     in-out property <string> preset-draft-name: "";
 
+    callback sidechain-help-clicked();
     callback stop-all();
     callback preset-prev();
     callback preset-next();
@@ -72,7 +72,7 @@ export component TopBar inherits Rectangle {
                     height: 8px;
                     border-radius: 4px;
                     y: (parent.height - self.height) / 2;
-                    background: root.recording ? Theme.rec-bright : Theme.signal-orange;
+                    background: Theme.signal-orange;
                     border-width: 1px;
                     border-color: #00000028;
                 }
@@ -363,29 +363,62 @@ export component TopBar inherits Rectangle {
             }
         }
 
-        // Right cluster: status readout pill + Stop all button
+        // Right cluster: clickable SIDECHAIN status LED + Stop all button
         HorizontalLayout {
             spacing: 12px;
             alignment: end;
 
-            if root.status-text != "": Rectangle {
-                height: 24px;
+            Rectangle {
+                height: 26px;
                 y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: Theme.well-bg;
+                border-radius: Theme.radius-sm;
+                background: sc-touch.pressed
+                    ? Theme.well-deep
+                    : (sc-touch.has-hover ? Theme.well-bg : transparent);
                 border-width: 1px;
-                border-color: Theme.well-border;
+                border-color: sc-touch.has-hover ? Theme.cap-border : Theme.well-border;
 
                 HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
+                    padding-left: 7px;
+                    padding-right: 9px;
+                    spacing: 5px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 11px;
+                        height: 11px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 5.5px;
+                        background: root.sidechain-active ? Theme.led-green-glow : transparent;
+
+                        Rectangle {
+                            x: 2px;
+                            y: 2px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: root.sidechain-active ? Theme.led-green : Theme.led-dark;
+                            border-width: 1px;
+                            border-color: root.sidechain-active ? #1D834888 : #1F222766;
+                        }
+                    }
 
                     Text {
-                        text: root.status-text;
-                        font-family: Theme.font-mono;
-                        font-size: 10.5px;
-                        color: root.recording ? Theme.rec-red : Theme.ink-secondary;
+                        text: "SIDECHAIN";
+                        font-family: Theme.font-sans;
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        letter-spacing: 0.5px;
+                        color: root.sidechain-active ? Theme.ink-primary : Theme.ink-secondary;
                         vertical-alignment: center;
+                    }
+                }
+
+                sc-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.cancel-preset-edit();
+                        root.sidechain-help-clicked();
                     }
                 }
             }

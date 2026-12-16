@@ -23,10 +23,11 @@ export component SamplerWindow inherits Window {
     background: @linear-gradient(180deg, Theme.chassis-top 0%, Theme.chassis-bottom 100%);
 
     // Global UI state (with live defaults so standalone slint-viewer renders cleanly)
-    in-out property <string> status-text: "Ready";
     in-out property <bool> ctrl-armed: false;
     in-out property <bool> recording: false;
+    in-out property <bool> recording-blink-on: false;
     in-out property <bool> auditioning: false;
+    in-out property <bool> sidechain-active: false;
 
     // Preset bar & dropdown UI state
     in-out property <string> preset-name: "Default Drumkit";
@@ -104,6 +105,7 @@ export component SamplerWindow inherits Window {
     ];
 
     // Callbacks wired to Rust SharedAudioBridge
+    callback sidechain-help-clicked();
     callback stop-all();
     callback clear-all();
     callback ctrl-modifier-changed(bool);
@@ -258,14 +260,18 @@ export component SamplerWindow inherits Window {
             spacing: 0px;
 
         top-bar := TopBar {
-            status-text: root.status-text;
-            recording: root.recording;
+            sidechain-active: root.sidechain-active;
             preset-name: root.preset-name;
             preset-modified: root.preset-modified;
             preset-is-factory: root.preset-is-factory;
             can-step-presets: root.presets.length > 1;
             preset-menu-open: root.preset-menu-open;
             editing-preset-name <=> root.editing-preset-name;
+            sidechain-help-clicked => {
+                inspector.commit-if-editing();
+                root.preset-menu-open = false;
+                root.sidechain-help-clicked();
+            }
             stop-all => {
                 inspector.commit-if-editing();
                 root.preset-menu-open = false;
@@ -332,6 +338,7 @@ export component SamplerWindow inherits Window {
                 pad-loaded: root.selected-pad-loaded;
                 editing-name <=> root.editing-pad-name;
                 recording: root.recording;
+                recording-blink-on: root.recording-blink-on;
                 auditioning: root.auditioning;
                 waveform-image: root.waveform-image;
                 adsr-image: root.adsr-image;
