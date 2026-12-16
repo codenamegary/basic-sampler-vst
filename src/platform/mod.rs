@@ -4,6 +4,10 @@
 #[path = "macos/protocol.rs"]
 mod macos_protocol_tests;
 
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "win32/protocol.rs"]
+mod win32_protocol_tests;
+
 cfg_select! {
     target_os = "windows" => {
         mod win32;

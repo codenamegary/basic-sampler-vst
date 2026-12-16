@@ -18,8 +18,12 @@ pub(super) const WS_VISIBLE: u32 = 0x1000_0000;
 pub(super) const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub(super) const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 pub(super) const WS_EX_ACCEPTFILES: u32 = 0x0000_0010;
+pub(super) const ES_AUTOHSCROLL: u32 = 0x0080;
 
+pub(super) const GWLP_WNDPROC: i32 = -4;
 pub(super) const GWLP_USERDATA: i32 = -21;
+pub(super) const SW_HIDE: i32 = 0;
+pub(super) const SW_SHOWNA: i32 = 8;
 pub(super) const SWP_NOZORDER: u32 = 0x0004;
 pub(super) const SWP_NOACTIVATE: u32 = 0x0010;
 
@@ -29,9 +33,11 @@ pub(super) const SRCCOPY: u32 = 0x00CC_0020;
 pub(super) const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 pub(super) const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
 
+pub(super) const WM_SETFOCUS: u32 = 0x0007;
 pub(super) const WM_KILLFOCUS: u32 = 0x0008;
 pub(super) const WM_PAINT: u32 = 0x000F;
 pub(super) const WM_ERASEBKGND: u32 = 0x0014;
+pub(super) const WM_GETDLGCODE: u32 = 0x0087;
 pub(super) const WM_KEYDOWN: u32 = 0x0100;
 pub(super) const WM_KEYUP: u32 = 0x0101;
 pub(super) const WM_CHAR: u32 = 0x0102;
@@ -42,17 +48,8 @@ pub(super) const WM_LBUTTONUP: u32 = 0x0202;
 pub(super) const WM_CAPTURECHANGED: u32 = 0x0215;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
 
-pub(super) const VK_BACK: usize = 0x08;
-pub(super) const VK_TAB: usize = 0x09;
-pub(super) const VK_RETURN: usize = 0x0D;
 pub(super) const VK_SHIFT: i32 = 0x10;
 pub(super) const VK_CONTROL: i32 = 0x11;
-pub(super) const VK_ESCAPE: usize = 0x1B;
-pub(super) const VK_END: usize = 0x23;
-pub(super) const VK_HOME: usize = 0x24;
-pub(super) const VK_LEFT: usize = 0x25;
-pub(super) const VK_RIGHT: usize = 0x27;
-pub(super) const VK_DELETE: usize = 0x2E;
 pub(super) const MK_SHIFT: usize = 0x0004;
 pub(super) const MK_CONTROL: usize = 0x0008;
 pub(super) const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
@@ -62,6 +59,9 @@ pub(super) const TIMER_ID: usize = 1;
 pub(super) const TIMER_INTERVAL_MS: u32 = 40;
 
 pub(super) const IDC_ARROW: usize = 32512;
+
+// UTF-16 null-terminated standard Win32 "EDIT" control class name
+pub(super) const EDIT_CLASS_NAME: &[u16] = &[b'E' as u16, b'D' as u16, b'I' as u16, b'T' as u16, 0];
 
 // UTF-16 null-terminated window class name: "SamplerVst3ViewClass\0"
 pub(super) const CLASS_NAME: &[u16] = &[
@@ -226,6 +226,13 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
     pub(super) fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    pub(super) fn CallWindowProcW(
+        lp_prev_wnd_func: usize,
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
     pub(super) fn BeginPaint(hwnd: Hwnd, lp_paint: *mut PaintStruct) -> Hdc;
     pub(super) fn EndPaint(hwnd: Hwnd, lp_paint: *const PaintStruct) -> i32;
     pub(super) fn InvalidateRect(hwnd: Hwnd, lp_rect: *const WinRect, b_erase: i32) -> i32;
@@ -233,7 +240,11 @@ unsafe extern "system" {
     pub(super) fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
     pub(super) fn SetCapture(hwnd: Hwnd) -> Hwnd;
     pub(super) fn ReleaseCapture() -> i32;
+    pub(super) fn GetFocus() -> Hwnd;
     pub(super) fn SetFocus(hwnd: Hwnd) -> Hwnd;
+    pub(super) fn GetParent(hwnd: Hwnd) -> Hwnd;
+    pub(super) fn IsWindow(hwnd: Hwnd) -> i32;
+    pub(super) fn ShowWindow(hwnd: Hwnd, n_cmd_show: i32) -> i32;
     pub(super) fn SetTimer(hwnd: Hwnd, id: usize, elapse_ms: u32, func: *const c_void) -> usize;
     pub(super) fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     pub(super) fn GetAsyncKeyState(vkey: i32) -> i16;

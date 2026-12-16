@@ -831,6 +831,15 @@ impl NativeWindow {
         state.paint();
     }
 
+    #[must_use]
+    pub(crate) fn is_text_input_active(&self) -> bool {
+        if self.state_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        unsafe { (*self.state_ptr).surface.is_text_input_active() }
+    }
+
     pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
         if self.state_ptr.is_null() {
             return false;
