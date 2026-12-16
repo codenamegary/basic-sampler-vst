@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.6.0...v0.7.0) (2026-12-16)
+
+
+### Features
+
+* **ui:** add inline pad renaming ([#11](https://github.com/codenamegary/basic-sampler-vst/issues/11)) ([b7947f7](https://github.com/codenamegary/basic-sampler-vst/commit/b7947f70ed000e26a15f6a5d93f4feb50c4a92dd))
+
 ## [0.6.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.5.0...v0.6.0) (2026-12-14)
 
 
