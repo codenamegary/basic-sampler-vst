@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.7.0...v0.8.0) (2026-12-16)
+
+
+### Features
+
+* **presets:** add factory drumkit, user presets, and header preset UI ([#13](https://github.com/codenamegary/basic-sampler-vst/issues/13)) ([29ed299](https://github.com/codenamegary/basic-sampler-vst/commit/29ed29985c1c2e4749bdffffbf05471d3f7d6a13))
+* **ui:** add clickable sidechain LED, recording blink LED, and help link ([#17](https://github.com/codenamegary/basic-sampler-vst/issues/17)) ([e0cdfe7](https://github.com/codenamegary/basic-sampler-vst/commit/e0cdfe7f9a2edd448b5911948a12bbbb9524a33d))
+
+
+### Bug Fixes
+
+* **win32:** trap DAW keyboard hotkeys during inline text editing ([#16](https://github.com/codenamegary/basic-sampler-vst/issues/16)) ([fb5870d](https://github.com/codenamegary/basic-sampler-vst/commit/fb5870d399c5d8b0ce860c6a34a9c7c98b15b657))
+
 ## [0.7.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.6.0...v0.7.0) (2026-12-16)
 
 
