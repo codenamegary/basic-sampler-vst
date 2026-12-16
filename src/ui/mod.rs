@@ -40,7 +40,7 @@ mod generated {
     slint::include_modules!();
 }
 
-pub(super) use generated::{PadData, PianoKeyData, SamplerWindow, ZoneBarData};
+pub(super) use generated::{PadData, PianoKeyData, PresetData, SamplerWindow, ZoneBarData};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UiMouseResult {
@@ -86,6 +86,15 @@ impl ZoneCursorMode {
 }
 
 #[derive(Clone, Copy)]
+struct ZoneSlot {
+    pad_idx: usize,
+    row: usize,
+    x_norm: f32,
+    w_norm: f32,
+    root_norm: f32,
+}
+
+#[derive(Clone, Copy)]
 struct ZoneDragOrigin {
     pad_idx: usize,
     mode: ZoneDragMode,
@@ -93,6 +102,12 @@ struct ZoneDragOrigin {
     orig_low: i16,
     orig_high: i16,
     orig_root: i16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetEditMode {
+    SaveAs,
+    Rename(usize),
 }
 
 pub(super) struct UiState {
@@ -115,9 +130,11 @@ pub(super) struct UiState {
     open_file_dialog_requested: bool,
     dirty_waveform: bool,
     dirty_adsr: bool,
+    preset_edit_mode: Option<PresetEditMode>,
     pad_model: Rc<VecModel<PadData>>,
     zone_model: Rc<VecModel<ZoneBarData>>,
     piano_model: Rc<VecModel<PianoKeyData>>,
+    preset_model: Rc<VecModel<PresetData>>,
 }
 
 impl UiState {
@@ -143,9 +160,11 @@ impl UiState {
             open_file_dialog_requested: false,
             dirty_waveform: true,
             dirty_adsr: true,
+            preset_edit_mode: None,
             pad_model: Rc::new(VecModel::default()),
             zone_model: Rc::new(VecModel::default()),
             piano_model: Rc::new(VecModel::default()),
+            preset_model: Rc::new(VecModel::default()),
         }
     }
 
@@ -153,6 +172,48 @@ impl UiState {
         let idx = self.selected_pad;
         f(&mut self.pads[idx].config);
         self.bridge.update_pad_config(idx, f);
+    }
+
+    fn reload_pads_from_bridge(&mut self) {
+        self.pads = self.bridge.snapshot_pads();
+        self.playing_pad = None;
+        self.auditioning = false;
+        self.dirty_waveform = true;
+        self.dirty_adsr = true;
+    }
+
+    fn sync_preset_window(&self, win: &SamplerWindow) {
+        let snap = self.bridge.preset_snapshot();
+        win.set_preset_name(SharedString::from(snap.active_name.as_str()));
+        win.set_preset_modified(snap.is_modified);
+        win.set_preset_is_factory(snap.is_factory);
+
+        let entries = &snap.summaries;
+        if self.preset_model.row_count() == entries.len() {
+            for (i, entry) in entries.iter().enumerate() {
+                self.preset_model.set_row_data(
+                    i,
+                    PresetData {
+                        index: i32::try_from(i).unwrap_or(0),
+                        name: SharedString::from(entry.name.as_str()),
+                        is_factory: entry.is_factory(),
+                        active: i == snap.active_index,
+                    },
+                );
+            }
+        } else {
+            let items: Vec<PresetData> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| PresetData {
+                    index: i32::try_from(i).unwrap_or(0),
+                    name: SharedString::from(entry.name.as_str()),
+                    is_factory: entry.is_factory(),
+                    active: i == snap.active_index,
+                })
+                .collect();
+            self.preset_model.set_vec(items);
+        }
     }
 
     fn sync_window(&mut self, win: &SamplerWindow) {
@@ -232,11 +293,13 @@ impl UiState {
         }
 
         self.sync_zone_and_piano_models();
+        self.sync_preset_window(win);
     }
 
     fn sync_adsr_only(&mut self, win: &SamplerWindow) {
         let cfg = self.pads[self.selected_pad].config;
         let accent_rgb = PAD_COLORS[self.selected_pad];
+        win.set_preset_modified(self.bridge.is_preset_modified());
         win.set_attack_norm(norm_from_ms(cfg.attack_ms, 2000.0));
         win.set_decay_norm(norm_from_ms(cfg.decay_ms, 3000.0));
         win.set_sustain_norm(cfg.sustain.clamp(0.0, 1.0));
@@ -257,6 +320,7 @@ impl UiState {
     fn sync_zone_and_piano_only(&self, win: &SamplerWindow) {
         let sel = &self.pads[self.selected_pad];
         let cfg = sel.config;
+        win.set_preset_modified(self.bridge.is_preset_modified());
         win.set_low_note_text(SharedString::from(note_name(cfg.low_note)));
         win.set_root_note_text(SharedString::from(note_name(cfg.root_note)));
         win.set_high_note_text(SharedString::from(note_name(cfg.high_note)));
@@ -285,71 +349,16 @@ impl UiState {
         }
     }
 
-    fn hit_test_zone_bar(
-        &self,
-        nx: f32,
-        y_px: f32,
-        rail_w: f32,
-        rail_h: f32,
-    ) -> Option<(usize, ZoneDragMode)> {
+    fn compute_zone_layout(&self) -> (Vec<ZoneSlot>, usize) {
         let base = self.view_base_note;
         let top = base + PIANO_NOTE_COUNT - 1;
-        let loaded_count = self.pads.iter().filter(|p| p.buffer.is_some()).count();
-        let row_count = loaded_count.max(1) as f32;
-        let row_h = ((rail_h - 8.0) / row_count).clamp(13.0, 22.0);
+        let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
+        let mut layout = Vec::with_capacity(NUM_PADS);
 
-        let mut row = 0usize;
         for (pad_idx, pad) in self.pads.iter().enumerate() {
             if pad.buffer.is_none() {
                 continue;
             }
-            let cur_row = row;
-            row += 1;
-            let cfg = pad.config;
-            if cfg.high_note < base || cfg.low_note > top {
-                continue;
-            }
-            let y0 = 4.0 + cur_row as f32 * row_h;
-            let y1 = y0 + row_h;
-            if y_px < y0 || y_px > y1 {
-                continue;
-            }
-            let vis_low = cfg.low_note.clamp(base, top);
-            let vis_high = cfg.high_note.clamp(base, top);
-            let (lx, _) = key_norm_bounds(base, vis_low);
-            let (hx, hw) = key_norm_bounds(base, vis_high);
-            let x_norm = lx.clamp(0.0, 1.0);
-            let w_norm = ((hx + hw) - x_norm).clamp(0.02, 1.0 - x_norm);
-            if nx < x_norm || nx > x_norm + w_norm {
-                continue;
-            }
-            let edge = (12.0 / rail_w.max(1.0)).min(w_norm / 3.0);
-            let mode = if nx < x_norm + edge {
-                ZoneDragMode::Left
-            } else if nx >= x_norm + w_norm - edge {
-                ZoneDragMode::Right
-            } else {
-                ZoneDragMode::Move
-            };
-            return Some((pad_idx, mode));
-        }
-        None
-    }
-
-    fn sync_zone_and_piano_models(&self) {
-        let base = self.view_base_note;
-        let top = base + PIANO_NOTE_COUNT - 1;
-        let loaded_count = self.pads.iter().filter(|p| p.buffer.is_some()).count();
-        let row_count = i32::try_from(loaded_count.max(1)).unwrap_or(1);
-
-        let mut zones = Vec::with_capacity(loaded_count);
-        let mut row = 0usize;
-        for (pad_idx, pad) in self.pads.iter().enumerate() {
-            if pad.buffer.is_none() {
-                continue;
-            }
-            let cur_row = row;
-            row += 1;
             let cfg = pad.config;
             if cfg.high_note < base || cfg.low_note > top {
                 continue;
@@ -359,7 +368,23 @@ impl UiState {
             let (lx, _) = key_norm_bounds(base, vis_low);
             let (hx, hw) = key_norm_bounds(base, vis_high);
             let x_norm = lx.clamp(0.0, 1.0);
-            let w_norm = ((hx + hw) - x_norm).clamp(0.02, 1.0 - x_norm);
+            let w_norm = ((hx + hw) - x_norm).clamp(0.025, 1.0 - x_norm);
+            let x_end = x_norm + w_norm;
+
+            // Pack non-overlapping zones onto the first available row so full drumkits stay spacious.
+            let gap = 0.003;
+            let row = rows
+                .iter()
+                .position(|intervals| {
+                    intervals
+                        .iter()
+                        .all(|&(a, b)| x_end + gap <= a || x_norm >= b + gap)
+                })
+                .unwrap_or_else(|| {
+                    rows.push(Vec::new());
+                    rows.len() - 1
+                });
+            rows[row].push((x_norm, x_end));
 
             let root_norm = if cfg.root_note >= base && cfg.root_note <= top {
                 let (rx, rw) = key_norm_bounds(base, cfg.root_note);
@@ -369,15 +394,67 @@ impl UiState {
                 -1.0
             };
 
-            zones.push(ZoneBarData {
-                pad_index: i32::try_from(pad_idx).unwrap_or(0),
-                label: SharedString::from(format!("{}: {}", pad_idx + 1, pad.name)),
-                accent: color_from_rgb(PAD_COLORS[pad_idx]),
-                selected: pad_idx == self.selected_pad,
+            layout.push(ZoneSlot {
+                pad_idx,
+                row,
                 x_norm,
                 w_norm,
                 root_norm,
-                row: i32::try_from(cur_row).unwrap_or(0),
+            });
+        }
+
+        (layout, rows.len().max(1))
+    }
+
+    fn hit_test_zone_bar(
+        &self,
+        nx: f32,
+        y_px: f32,
+        rail_w: f32,
+        rail_h: f32,
+    ) -> Option<(usize, ZoneDragMode)> {
+        let (layout, row_count) = self.compute_zone_layout();
+        let row_h = ((rail_h - 8.0) / (row_count as f32)).clamp(13.0, 22.0);
+
+        for slot in layout {
+            let y0 = 4.0 + slot.row as f32 * row_h;
+            let y1 = y0 + row_h;
+            if y_px < y0 || y_px > y1 {
+                continue;
+            }
+            if nx < slot.x_norm || nx > slot.x_norm + slot.w_norm {
+                continue;
+            }
+            let edge = (12.0 / rail_w.max(1.0)).min(slot.w_norm / 3.0);
+            let mode = if nx < slot.x_norm + edge {
+                ZoneDragMode::Left
+            } else if nx >= slot.x_norm + slot.w_norm - edge {
+                ZoneDragMode::Right
+            } else {
+                ZoneDragMode::Move
+            };
+            return Some((slot.pad_idx, mode));
+        }
+        None
+    }
+
+    fn sync_zone_and_piano_models(&self) {
+        let base = self.view_base_note;
+        let (layout, total_rows) = self.compute_zone_layout();
+        let row_count = i32::try_from(total_rows).unwrap_or(1);
+
+        let mut zones = Vec::with_capacity(layout.len());
+        for slot in layout {
+            let pad = &self.pads[slot.pad_idx];
+            zones.push(ZoneBarData {
+                pad_index: i32::try_from(slot.pad_idx).unwrap_or(0),
+                label: SharedString::from(format!("{}: {}", slot.pad_idx + 1, pad.name)),
+                accent: color_from_rgb(PAD_COLORS[slot.pad_idx]),
+                selected: slot.pad_idx == self.selected_pad,
+                x_norm: slot.x_norm,
+                w_norm: slot.w_norm,
+                root_norm: slot.root_norm,
+                row: i32::try_from(slot.row).unwrap_or(0),
                 row_count,
             });
         }
@@ -602,7 +679,189 @@ pub(super) fn bind_window(
         window.set_pads(ModelRc::from(Rc::clone(&st.pad_model)));
         window.set_zone_bars(ModelRc::from(Rc::clone(&st.zone_model)));
         window.set_piano_keys(ModelRc::from(Rc::clone(&st.piano_model)));
+        window.set_presets(ModelRc::from(Rc::clone(&st.preset_model)));
         st.sync_window(window);
+    }
+
+    // Preset bar & dropdown callbacks backed by SharedAudioBridge PresetLibrary
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_prev(move || {
+            let mut s = st.borrow_mut();
+            match s.bridge.step_preset(-1) {
+                Ok(name) => {
+                    s.reload_pads_from_bridge();
+                    s.status_text = format!("Loaded '{name}'");
+                }
+                Err(err) => s.status_text = err.to_string(),
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_next(move || {
+            let mut s = st.borrow_mut();
+            match s.bridge.step_preset(1) {
+                Ok(name) => {
+                    s.reload_pads_from_bridge();
+                    s.status_text = format!("Loaded '{name}'");
+                }
+                Err(err) => s.status_text = err.to_string(),
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_select(move |idx| {
+            let mut s = st.borrow_mut();
+            if let Ok(i) = usize::try_from(idx) {
+                match s.bridge.select_preset(i) {
+                    Ok(name) => {
+                        s.reload_pads_from_bridge();
+                        s.status_text = format!("Loaded '{name}'");
+                    }
+                    Err(err) => s.status_text = err.to_string(),
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_save(move || {
+            let mut s = st.borrow_mut();
+            match s.bridge.save_preset() {
+                Ok(name) => s.status_text = format!("Saved '{name}'"),
+                Err(err) => s.status_text = err.to_string(),
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_save_as_requested(move || {
+            let suggested = {
+                let mut s = st.borrow_mut();
+                s.preset_edit_mode = Some(PresetEditMode::SaveAs);
+                s.bridge.default_preset_copy_name()
+            };
+            if let Some(w) = weak.upgrade() {
+                w.invoke_begin_preset_edit(
+                    SharedString::from("SAVE AS"),
+                    SharedString::from(suggested),
+                );
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_rename_requested(move |idx| {
+            let maybe_name = {
+                let mut s = st.borrow_mut();
+                let Ok(i) = usize::try_from(idx) else {
+                    return;
+                };
+                let snap = s.bridge.preset_snapshot();
+                let Some(entry) = snap.summaries.get(i) else {
+                    return;
+                };
+                if entry.is_factory() {
+                    s.status_text = String::from("Default preset is read-only");
+                    None
+                } else {
+                    let current = entry.name.clone();
+                    s.preset_edit_mode = Some(PresetEditMode::Rename(i));
+                    Some(current)
+                }
+            };
+            if let Some(w) = weak.upgrade() {
+                if let Some(current_name) = maybe_name {
+                    w.invoke_begin_preset_edit(
+                        SharedString::from("RENAME"),
+                        SharedString::from(current_name),
+                    );
+                } else {
+                    st.borrow_mut().sync_window(&w);
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_name_committed(move |raw_name| {
+            let mut s = st.borrow_mut();
+            match s.preset_edit_mode.take() {
+                Some(PresetEditMode::SaveAs) => match s.bridge.save_preset_as(raw_name.as_str()) {
+                    Ok(name) => s.status_text = format!("Saved new preset '{name}'"),
+                    Err(err) => s.status_text = err.to_string(),
+                },
+                Some(PresetEditMode::Rename(idx)) => {
+                    match s.bridge.rename_preset(idx, raw_name.as_str()) {
+                        Ok(name) => s.status_text = format!("Renamed preset to '{name}'"),
+                        Err(err) => s.status_text = err.to_string(),
+                    }
+                }
+                None => {}
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        window.on_preset_name_cancelled(move || {
+            st.borrow_mut().preset_edit_mode = None;
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_delete(move |idx| {
+            let mut s = st.borrow_mut();
+            if let Ok(i) = usize::try_from(idx) {
+                match s.bridge.delete_preset(i) {
+                    Ok(removed) => {
+                        s.reload_pads_from_bridge();
+                        s.status_text = format!("Deleted '{removed}'");
+                    }
+                    Err(err) => s.status_text = err.to_string(),
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_preset_revert(move || {
+            let mut s = st.borrow_mut();
+            let name = s.bridge.revert_preset();
+            s.reload_pads_from_bridge();
+            s.status_text = format!("Reverted '{name}'");
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
     }
 
     // Stop all
@@ -785,6 +1044,7 @@ pub(super) fn bind_window(
     // Waveform trim handles (surgical update: Slint already updated trim-start/trim-end)
     {
         let st = Rc::clone(&state);
+        let weak = window.as_weak();
         window.on_trim_changed(move |is_end, norm| {
             let mut s = st.borrow_mut();
             s.update_selected_config(|c| {
@@ -794,6 +1054,9 @@ pub(super) fn bind_window(
                     c.trim_start = norm.clamp(0.0, c.trim_end - 0.01);
                 }
             });
+            if let Some(w) = weak.upgrade() {
+                w.set_preset_modified(s.bridge.is_preset_modified());
+            }
         });
     }
 
@@ -893,6 +1156,7 @@ pub(super) fn bind_window(
             let gain = v.clamp(0.0, 1.0);
             s.update_selected_config(|c| c.gain = gain);
             if let Some(w) = weak.upgrade() {
+                w.set_preset_modified(s.bridge.is_preset_modified());
                 w.set_level_text(SharedString::from(format!(
                     "{}%",
                     (gain * 100.0).round() as i32
@@ -908,6 +1172,7 @@ pub(super) fn bind_window(
             let pan = (v.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0);
             s.update_selected_config(|c| c.pan = pan);
             if let Some(w) = weak.upgrade() {
+                w.set_preset_modified(s.bridge.is_preset_modified());
                 w.set_pan_text(SharedString::from(format_pan(pan)));
             }
         });

@@ -3,14 +3,15 @@ import "./assets/fonts/LiberationSans-Bold.ttf";
 import "./assets/fonts/LiberationMono-Regular.ttf";
 
 import { Theme } from "./theme.slint";
-import { PadData, ZoneBarData, PianoKeyData } from "./types.slint";
+import { PadData, ZoneBarData, PianoKeyData, PresetData } from "./types.slint";
 import { TopBar } from "./sections/top_bar.slint";
+import { PresetMenu } from "./sections/preset_menu.slint";
 import { PadBank } from "./sections/pad_bank.slint";
 import { Inspector } from "./sections/inspector.slint";
 import { ZoneLanes } from "./sections/zone_lanes.slint";
 import { PianoKeyboard } from "./sections/piano.slint";
 
-export { PadData, ZoneBarData, PianoKeyData }
+export { PadData, ZoneBarData, PianoKeyData, PresetData }
 
 export component SamplerWindow inherits Window {
     title: "Sampler";
@@ -26,6 +27,16 @@ export component SamplerWindow inherits Window {
     in-out property <bool> ctrl-armed: false;
     in-out property <bool> recording: false;
     in-out property <bool> auditioning: false;
+
+    // Preset bar & dropdown UI state
+    in-out property <string> preset-name: "Default Drumkit";
+    in-out property <bool> preset-modified: false;
+    in-out property <bool> preset-is-factory: true;
+    in-out property <bool> preset-menu-open: false;
+    in-out property <bool> editing-preset-name: false;
+    in-out property <[PresetData]> presets: [
+        { index: 0, name: "Default Drumkit", is-factory: true, active: true },
+    ];
 
     in-out property <[PadData]> pads: [
         { index: 0, name: "Warm Keys", accent: #E68A3E, loaded: true, muted: false, selected: true, playing: false, recording: false, low-note-label: "C2", high-note-label: "C5" },
@@ -99,6 +110,28 @@ export component SamplerWindow inherits Window {
     callback pad-pressed(int, bool);
     callback pad-released(int);
 
+    // Preset UI callbacks
+    callback preset-prev();
+    callback preset-next();
+    callback preset-select(int);
+    callback preset-save();
+    callback preset-save-as-requested();
+    callback preset-rename-requested(int);
+    callback preset-delete(int);
+    callback preset-revert();
+    callback preset-name-committed(string);
+    callback preset-name-cancelled();
+
+    public function begin-preset-edit(tag: string, initial: string) {
+        root.preset-menu-open = false;
+        preset-menu.reset-confirm();
+        top-bar.begin-preset-edit(tag, initial);
+    }
+
+    public function cancel-preset-edit() {
+        top-bar.cancel-preset-edit();
+    }
+
     callback rec-down();
     callback rec-up();
     callback load-clicked();
@@ -167,7 +200,12 @@ export component SamplerWindow inherits Window {
         }
 
         key-pressed(event) => {
-            if (!root.editing-pad-name
+            if (event.text == Key.Escape && root.preset-menu-open) {
+                root.preset-menu-open = false;
+                preset-menu.reset-confirm();
+                return accept;
+            }
+            if (!root.editing-pad-name && !root.editing-preset-name
                 && (event.text == Key.Control
                     || event.text == Key.ControlR
                     || event.text == Key.Meta
@@ -198,13 +236,18 @@ export component SamplerWindow inherits Window {
             reject
         }
 
-        // Commit inline pad rename when clicking empty chassis space
+        // Commit inline pad rename or cancel preset naming when clicking empty chassis space
         TouchArea {
             width: parent.width;
             height: parent.height;
             pointer-event(event) => {
-                if (event.kind == PointerEventKind.down && root.editing-pad-name) {
-                    inspector.commit-if-editing();
+                if (event.kind == PointerEventKind.down) {
+                    if (root.editing-pad-name) {
+                        inspector.commit-if-editing();
+                    }
+                    if (root.editing-preset-name) {
+                        top-bar.cancel-preset-edit();
+                    }
                 }
             }
         }
@@ -214,12 +257,53 @@ export component SamplerWindow inherits Window {
             height: parent.height;
             spacing: 0px;
 
-        TopBar {
+        top-bar := TopBar {
             status-text: root.status-text;
             recording: root.recording;
+            preset-name: root.preset-name;
+            preset-modified: root.preset-modified;
+            preset-is-factory: root.preset-is-factory;
+            can-step-presets: root.presets.length > 1;
+            preset-menu-open: root.preset-menu-open;
+            editing-preset-name <=> root.editing-preset-name;
             stop-all => {
                 inspector.commit-if-editing();
+                root.preset-menu-open = false;
                 root.stop-all();
+            }
+            preset-prev => {
+                inspector.commit-if-editing();
+                root.preset-menu-open = false;
+                root.preset-prev();
+            }
+            preset-next => {
+                inspector.commit-if-editing();
+                root.preset-menu-open = false;
+                root.preset-next();
+            }
+            preset-toggle-menu => {
+                inspector.commit-if-editing();
+                preset-menu.reset-confirm();
+                root.preset-menu-open = !root.preset-menu-open;
+            }
+            preset-save => {
+                inspector.commit-if-editing();
+                root.preset-menu-open = false;
+                root.preset-save();
+            }
+            preset-save-as => {
+                inspector.commit-if-editing();
+                root.preset-menu-open = false;
+                root.preset-save-as-requested();
+            }
+            preset-name-committed(name) => {
+                root.preset-name-committed(name);
+            }
+            preset-name-cancelled => {
+                root.preset-name-cancelled();
+            }
+            editing-finished => {
+                key-scope.focus();
             }
         }
 
@@ -383,6 +467,48 @@ export component SamplerWindow inherits Window {
             pointer-move(nx, ny) => { root.piano-pointer-move(nx, ny); }
             pointer-up => { root.piano-pointer-up(); }
         }
+        }
+
+        // Transparent backdrop to dismiss the preset dropdown on outside clicks
+        if root.preset-menu-open: TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => {
+                root.preset-menu-open = false;
+                preset-menu.reset-confirm();
+            }
+        }
+
+        // Floating preset dropdown overlay anchored beneath the preset strip
+        preset-menu := PresetMenu {
+            visible: root.preset-menu-open;
+            x: 115px;
+            y: 44px;
+            presets: root.presets;
+            preset-modified: root.preset-modified;
+            preset-is-factory: root.preset-is-factory;
+            select-preset(idx) => {
+                root.preset-menu-open = false;
+                root.preset-select(idx);
+            }
+            rename-preset(idx) => {
+                root.preset-menu-open = false;
+                root.preset-rename-requested(idx);
+            }
+            delete-preset(idx) => {
+                root.preset-delete(idx);
+            }
+            save-clicked => {
+                root.preset-save();
+            }
+            save-as-clicked => {
+                root.preset-menu-open = false;
+                root.preset-save-as-requested();
+            }
+            revert-clicked => {
+                root.preset-menu-open = false;
+                root.preset-revert();
+            }
         }
     }
 }

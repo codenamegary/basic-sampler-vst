@@ -1,0 +1,432 @@
+import { Theme } from "../theme.slint";
+import { PresetData } from "../types.slint";
+import { HardwareButton } from "../components/button.slint";
+
+export component PresetMenu inherits Rectangle {
+    in property <[PresetData]> presets: [];
+    in property <bool> preset-modified: false;
+    in property <bool> preset-is-factory: true;
+
+    callback select-preset(int);
+    callback rename-preset(int);
+    callback delete-preset(int);
+    callback save-clicked();
+    callback save-as-clicked();
+    callback revert-clicked();
+
+    property <int> confirming-delete-index: -1;
+
+    public function reset-confirm() {
+        root.confirming-delete-index = -1;
+    }
+
+    width: 288px;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.cap-border-strong;
+    background: @linear-gradient(180deg, Theme.header-top 0%, Theme.header-bottom 100%);
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000028;
+
+    // Absorb clicks inside the dropdown so the backdrop does not dismiss it
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        // Menu header bar
+        Rectangle {
+            height: 28px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: space-between;
+
+                Text {
+                    text: "PRESETS";
+                    font-family: Theme.font-sans;
+                    font-size: 9.5px;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    color: Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: end;
+
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.preset-modified ? Theme.led-amber : Theme.led-off;
+                        border-width: 1px;
+                        border-color: #00000022;
+                    }
+
+                    Text {
+                        text: root.preset-modified ? "Modified" : "Clean";
+                        font-family: Theme.font-mono;
+                        font-size: 9.5px;
+                        font-weight: 600;
+                        color: root.preset-modified ? Theme.signal-orange : Theme.ink-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Engraved divider
+        Rectangle {
+            height: 1px;
+            background: Theme.groove-dark;
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.groove-light;
+        }
+
+        // Preset list
+        Flickable {
+            height: Math.min(220px, list-col.preferred-height);
+            content-height: list-col.preferred-height;
+
+            list-col := VerticalLayout {
+                width: parent.width;
+                padding: 6px;
+                spacing: 2px;
+
+                for preset in root.presets: VerticalLayout {
+                    spacing: 2px;
+
+                    if preset.index == 1: VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 3px;
+                        spacing: 4px;
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.groove-dark;
+                        }
+
+                        Text {
+                            text: "USER PRESETS";
+                            font-family: Theme.font-sans;
+                            font-size: 8.5px;
+                            font-weight: 700;
+                            letter-spacing: 0.7px;
+                            color: Theme.ink-muted;
+                        }
+                    }
+
+                    row := Rectangle {
+                        height: 28px;
+                        border-radius: Theme.radius-sm;
+                        background: preset.active
+                            ? Theme.well-bg
+                            : (row-touch.has-hover ? #EFEFEA : transparent);
+                        border-width: preset.active ? 1px : 0px;
+                        border-color: Theme.well-border;
+
+                        row-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.confirming-delete-index = -1;
+                                root.select-preset(preset.index);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            spacing: 7px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 7px;
+                                horizontal-stretch: 1;
+
+                                // Active indicator dot
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: preset.active
+                                        ? (root.preset-modified ? Theme.led-amber : Theme.signal-orange)
+                                        : transparent;
+                                    border-width: preset.active ? 1px : 0px;
+                                    border-color: #00000022;
+                                }
+
+                                Text {
+                                    text: preset.active && root.preset-modified
+                                        ? preset.name + " *"
+                                        : preset.name;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: preset.active ? 700 : 500;
+                                    color: Theme.ink-primary;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            if preset.is-factory: Rectangle {
+                                height: 16px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 3px;
+                                background: Theme.well-deep;
+                                border-width: 1px;
+                                border-color: Theme.well-border;
+
+                                HorizontalLayout {
+                                    padding-left: 5px;
+                                    padding-right: 5px;
+
+                                    Text {
+                                        text: "FACTORY";
+                                        font-family: Theme.font-sans;
+                                        font-size: 8px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.4px;
+                                        color: Theme.ink-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if !preset.is-factory && root.confirming-delete-index == preset.index: HorizontalLayout {
+                                spacing: 4px;
+                                alignment: end;
+
+                                Rectangle {
+                                    height: 19px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: Theme.rec-red;
+                                    border-width: 1px;
+                                    border-color: #B82E22;
+
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: "Delete";
+                                            font-family: Theme.font-sans;
+                                            font-size: 9.5px;
+                                            font-weight: 700;
+                                            color: #FFFFFF;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.confirming-delete-index = -1;
+                                            root.delete-preset(preset.index);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 19px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: Theme.cap-top;
+                                    border-width: 1px;
+                                    border-color: Theme.cap-border;
+
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: "No";
+                                            font-family: Theme.font-sans;
+                                            font-size: 9.5px;
+                                            font-weight: 600;
+                                            color: Theme.ink-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.confirming-delete-index = -1;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !preset.is-factory && root.confirming-delete-index != preset.index: HorizontalLayout {
+                                spacing: 3px;
+                                alignment: end;
+
+                                Rectangle {
+                                    height: 19px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: ren-touch.has-hover ? Theme.cap-top : transparent;
+                                    border-width: ren-touch.has-hover ? 1px : 0px;
+                                    border-color: Theme.cap-border;
+
+                                    HorizontalLayout {
+                                        padding-left: 5px;
+                                        padding-right: 5px;
+                                        Text {
+                                            text: "Ren";
+                                            font-family: Theme.font-sans;
+                                            font-size: 9.5px;
+                                            font-weight: 600;
+                                            color: ren-touch.has-hover ? Theme.ink-primary : Theme.ink-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    ren-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.confirming-delete-index = -1;
+                                            root.rename-preset(preset.index);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 19px;
+                                    height: 19px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: del-touch.has-hover ? #F8E5E3 : transparent;
+                                    border-width: del-touch.has-hover ? 1px : 0px;
+                                    border-color: #E2B4AF;
+
+                                    Text {
+                                        text: "×";
+                                        font-family: Theme.font-sans;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: del-touch.has-hover ? Theme.rec-red : Theme.ink-muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    del-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.confirming-delete-index = preset.index;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.presets.length <= 1: VerticalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 2px;
+                    spacing: 4px;
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.groove-dark;
+                    }
+
+                    Text {
+                        text: "No user presets yet — use Save As";
+                        font-family: Theme.font-sans;
+                        font-size: 10px;
+                        color: Theme.ink-muted;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Engraved divider above footer
+        Rectangle {
+            height: 1px;
+            background: Theme.groove-dark;
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.groove-light;
+        }
+
+        // Footer action bar
+        Rectangle {
+            height: 38px;
+            background: #EFEFEA;
+            border-bottom-left-radius: Theme.radius-md;
+            border-bottom-right-radius: Theme.radius-md;
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+
+                    HardwareButton {
+                        label: "Save";
+                        compact: true;
+                        height: 24px;
+                        min-width: 48px;
+                        y: (parent.height - self.height) / 2;
+                        disabled: root.preset-is-factory;
+                        has-led: !root.preset-is-factory;
+                        led-color: Theme.led-amber;
+                        active: root.preset-modified && !root.preset-is-factory;
+                        clicked => {
+                            root.save-clicked();
+                        }
+                    }
+
+                    HardwareButton {
+                        label: "Save As";
+                        compact: true;
+                        height: 24px;
+                        min-width: 58px;
+                        y: (parent.height - self.height) / 2;
+                        has-led: root.preset-is-factory && root.preset-modified;
+                        led-color: Theme.led-amber;
+                        active: root.preset-is-factory && root.preset-modified;
+                        clicked => {
+                            root.save-as-clicked();
+                        }
+                    }
+                }
+
+                HardwareButton {
+                    label: "Revert";
+                    compact: true;
+                    height: 24px;
+                    min-width: 50px;
+                    y: (parent.height - self.height) / 2;
+                    disabled: !root.preset-modified;
+                    clicked => {
+                        if (root.preset-modified) {
+                            root.revert-clicked();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

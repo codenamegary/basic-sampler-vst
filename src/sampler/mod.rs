@@ -1,5 +1,6 @@
 //! 8-pad polyphonic layered sampler DSP engine.
 
+mod presets;
 mod starter;
 mod state;
 
@@ -8,8 +9,12 @@ use std::sync::Arc;
 
 use crate::wav::SampleBuffer;
 
-pub(crate) use starter::create_starter_sample;
-pub(crate) use state::{decode_state, encode_state};
+pub(crate) use presets::{
+    DEFAULT_PRESET_NAME, LoadedPreset, PresetError, PresetLibrary, PresetSummary,
+    default_preset_dir, pads_match_baseline,
+};
+pub(crate) use starter::{BuiltInSample, create_default_drumkit_pads};
+pub(crate) use state::{DecodedState, decode_state, encode_state, encode_state_with_preset};
 
 pub(crate) const NUM_PADS: usize = 8;
 pub(crate) const MAX_VOICES: usize = 32;
@@ -80,7 +85,7 @@ pub(crate) struct PadState {
     pub(crate) name: String,
     pub(crate) file_path: Option<String>,
     pub(crate) is_recorded: bool,
-    pub(crate) is_starter: bool,
+    pub(crate) built_in: Option<BuiltInSample>,
     pub(crate) config: PadConfig,
     pub(crate) buffer: Option<Arc<SampleBuffer>>,
 }
@@ -92,7 +97,7 @@ impl PadState {
             name: format!("Pad {}", index + 1),
             file_path: None,
             is_recorded: false,
-            is_starter: false,
+            built_in: None,
             config: PadConfig::default(),
             buffer: None,
         }
