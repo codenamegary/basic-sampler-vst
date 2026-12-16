@@ -182,6 +182,14 @@ pub(super) fn x11_key_to_slint_text(keysym: u64, bytes: &[u8]) -> Option<String>
     (!latin1.is_empty()).then_some(latin1)
 }
 
+/// Attempts `xdg-open <url>` and falls back to `gio open <url>` if spawning `xdg-open` fails.
+pub(super) fn open_url_with(url: &str, mut spawn: impl FnMut(&str, &[&str]) -> bool) {
+    if !spawn("xdg-open", &[url]) {
+        // Fallback failure is silent by design (no status pill).
+        let _ = spawn("gio", &["open", url]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +274,38 @@ mod tests {
         );
         assert_eq!(x11_key_to_slint_text(0x0061, b"a").as_deref(), Some("a"));
         assert_eq!(x11_key_to_slint_text(0xFFE1, b""), None); // Shift modifier alone
+    }
+
+    #[test]
+    fn linux_url_opener_uses_xdg_open_and_falls_back_to_gio() {
+        let url = "https://example.com/wiki";
+
+        // When xdg-open succeeds, gio is not invoked.
+        let mut calls = Vec::new();
+        open_url_with(url, |bin, args| {
+            calls.push((
+                bin.to_string(),
+                args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+            ));
+            true
+        });
+        assert_eq!(calls, vec![("xdg-open".to_string(), vec![url.to_string()])]);
+
+        // When xdg-open fails, falls back to gio open <url>.
+        let mut fallback_calls = Vec::new();
+        open_url_with(url, |bin, args| {
+            fallback_calls.push((
+                bin.to_string(),
+                args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+            ));
+            false
+        });
+        assert_eq!(
+            fallback_calls,
+            vec![
+                ("xdg-open".to_string(), vec![url.to_string()]),
+                ("gio".to_string(), vec!["open".to_string(), url.to_string()]),
+            ]
+        );
     }
 }

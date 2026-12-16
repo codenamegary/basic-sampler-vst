@@ -11,7 +11,7 @@ No JUCE. No Steinberg VST3 C++ SDK. No `nih-plug`. Every COM vtable, RIFF/WAVE d
 - **8 layered pads, 32 voices.** Overlap MIDI key zones across pads to stack sounds, or split them across the keyboard. Ships with a built-in "Warm Keys" starter patch on Pad 1.
 - **Per-pad shaping.** Brushed-aluminum ADSR and pan rotary knobs, vertical level fader, mute, pitch tracking, one-shot mode, interactive waveform trim handles, draggable ADSR breakpoints, note-range steppers (click or vertical scrub), and draggable key-zone bars.
 - **Custom WAV loader.** Drag and drop files onto pads or use the file picker. Decodes mono and stereo PCM (8, 16, 24, 32-bit), IEEE float (32, 64-bit), and `WAVE_FORMAT_EXTENSIBLE`.
-- **Live sidechain recording.** Hold `Ctrl` (or `Cmd` on macOS) to arm pads, then press and hold a pad (or hold `Rec`) to capture incoming audio directly onto that pad (up to 60 seconds). Recorded audio saves inside the DAW project state.
+- **Live sidechain recording.** Capture up to 60 seconds of incoming sidechain audio onto any pad. Recorded audio saves inside the DAW project state. See [Recording Samples with Sidechain](https://github.com/codenamegary/basic-sampler-vst/wiki/Recording-Samples-with-Sidechain) for setup and use.
 - **Tactile Slint hardware UI.** 1020x640 satin-white faceplate with embedded hardware assets, recessed OLED waveform and ADSR displays, and a 4-octave clickable piano (Shift+click sets root note).
 - **DAW integration.** 32-bit and 64-bit float audio processing, binary `IBStream` project state persistence, and lock-free UI/audio communication.
 

@@ -103,6 +103,15 @@ fn full_vst3_host_lifecycle_and_midi_sampler_output() {
             (factory_vt.get_factory_info)(factory_ptr, &mut finfo),
             K_RESULT_OK
         );
+        let url_end = finfo
+            .url
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(finfo.url.len());
+        assert_eq!(
+            std::str::from_utf8(&finfo.url[..url_end]).expect("valid utf8 factory url"),
+            "https://github.com/codenamegary/basic-sampler-vst"
+        );
         assert_eq!((factory_vt.count_classes)(factory_ptr), 1);
 
         let mut cinfo = PClassInfo2::default();

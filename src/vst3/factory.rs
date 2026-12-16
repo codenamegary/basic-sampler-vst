@@ -15,7 +15,7 @@ use super::plugin::{SamplerPlugin, plugin_query_interface};
 pub(super) const SAMPLER_CID: Tuid = inline_uid(0x5341_4D50, 0x4C45_5231, 0x5349_4E45, 0x5741_5645);
 
 const VENDOR: &str = "Sampler Dev";
-const URL: &str = "https://github.com/codenamegary/sampler";
+const URL: &str = "https://github.com/codenamegary/basic-sampler-vst";
 const EMAIL: &str = "dev@localhost";
 const PLUGIN_NAME: &str = "Sampler";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");

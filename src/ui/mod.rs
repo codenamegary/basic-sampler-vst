@@ -20,9 +20,14 @@ pub(crate) use surface::ViewSurface;
 pub(crate) const VIEW_WIDTH: i32 = 1020;
 pub(crate) const VIEW_HEIGHT: i32 = 640;
 
+pub(super) const SIDECHAIN_HELP_URL: &str =
+    "https://github.com/codenamegary/basic-sampler-vst/wiki/Recording-Samples-with-Sidechain";
+
 const PIANO_NOTE_COUNT: i16 = 49; // 4 full octaves inclusive
 const MAX_RECORD_SECONDS: usize = 60;
 const TOTAL_WHITE_KEYS: f32 = 29.0;
+// 6 ticks at 40ms = 240ms half-period -> 480ms full blink cycle (~2.08 Hz)
+const REC_BLINK_HALF_PERIOD_TICKS: u32 = 6;
 
 pub(super) const PAD_COLORS: [u32; NUM_PADS] = [
     0x00E6_8A3E, // Warm ochre
@@ -110,12 +115,45 @@ enum PresetEditMode {
     Rename(usize),
 }
 
+#[derive(Clone, Copy)]
+struct RecordingSession {
+    pad_idx: usize,
+    blink_ticks: u32,
+}
+
+impl RecordingSession {
+    const fn start(pad_idx: usize) -> Self {
+        Self {
+            pad_idx,
+            blink_ticks: 0,
+        }
+    }
+
+    const fn tick(&mut self) {
+        self.blink_ticks = self.blink_ticks.wrapping_add(1);
+    }
+
+    const fn blink_on(&self) -> bool {
+        (self.blink_ticks / REC_BLINK_HALF_PERIOD_TICKS).is_multiple_of(2)
+    }
+}
+
+type UrlOpener = Rc<dyn Fn(&str)>;
+
+pub(super) enum UrlOpenMode {
+    Deferred {
+        pending: Option<&'static str>,
+    },
+    #[cfg(any(feature = "preview", test))]
+    Immediate(UrlOpener),
+}
+
 pub(super) struct UiState {
     bridge: Arc<SharedAudioBridge>,
     pads: [PadState; NUM_PADS],
     selected_pad: usize,
     playing_pad: Option<usize>,
-    recording_pad: Option<usize>,
+    recording: Option<RecordingSession>,
     auditioning: bool,
     ctrl_held: bool,
     shift_held: bool,
@@ -126,7 +164,8 @@ pub(super) struct UiState {
     zone_cursor_mode: ZoneCursorMode,
     rec_left: Vec<f32>,
     rec_right: Vec<f32>,
-    status_text: String,
+    sidechain_active: bool,
+    url_open_mode: UrlOpenMode,
     open_file_dialog_requested: bool,
     dirty_waveform: bool,
     dirty_adsr: bool,
@@ -138,14 +177,15 @@ pub(super) struct UiState {
 }
 
 impl UiState {
-    fn new(bridge: Arc<SharedAudioBridge>) -> Self {
+    fn new(bridge: Arc<SharedAudioBridge>, url_open_mode: UrlOpenMode) -> Self {
         let pads = bridge.snapshot_pads();
+        let sidechain_active = is_sidechain_active(&bridge);
         Self {
             bridge,
             pads,
             selected_pad: 0,
             playing_pad: None,
-            recording_pad: None,
+            recording: None,
             auditioning: false,
             ctrl_held: false,
             shift_held: false,
@@ -156,7 +196,8 @@ impl UiState {
             zone_cursor_mode: ZoneCursorMode::Default,
             rec_left: Vec::new(),
             rec_right: Vec::new(),
-            status_text: String::from("Ready"),
+            sidechain_active,
+            url_open_mode,
             open_file_dialog_requested: false,
             dirty_waveform: true,
             dirty_adsr: true,
@@ -235,16 +276,19 @@ impl UiState {
         let cfg = sel.config;
         let accent_rgb = PAD_COLORS[self.selected_pad];
 
-        win.set_status_text(SharedString::from(self.status_text.as_str()));
+        let recording_selected = self
+            .recording
+            .is_some_and(|rec| rec.pad_idx == self.selected_pad);
+
         win.set_ctrl_armed(self.ctrl_held);
-        win.set_recording(self.recording_pad.is_some());
+        win.set_recording(self.recording.is_some());
+        win.set_recording_blink_on(self.recording.is_some_and(|rec| rec.blink_on()));
         win.set_auditioning(self.auditioning);
+        win.set_sidechain_active(self.sidechain_active);
 
         win.set_selected_pad_name(SharedString::from(sel.name.as_str()));
         win.set_selected_pad_accent(color_from_rgb(accent_rgb));
-        win.set_selected_pad_loaded(
-            sel.buffer.is_some() || self.recording_pad == Some(self.selected_pad),
-        );
+        win.set_selected_pad_loaded(sel.buffer.is_some() || recording_selected);
 
         win.set_trim_start(cfg.trim_start);
         win.set_trim_end(cfg.trim_end);
@@ -278,7 +322,7 @@ impl UiState {
         win.set_muted(cfg.muted);
 
         if self.dirty_waveform {
-            let img = if self.recording_pad == Some(self.selected_pad) {
+            let img = if recording_selected {
                 plots::render_recording_waveform_image(&self.rec_left, &self.rec_right)
             } else {
                 plots::render_waveform_image(sel.buffer.as_deref(), accent_rgb)
@@ -336,7 +380,7 @@ impl UiState {
             muted: p.config.muted,
             selected: idx == self.selected_pad,
             playing: self.playing_pad == Some(idx),
-            recording: self.recording_pad == Some(idx),
+            recording: self.recording.is_some_and(|rec| rec.pad_idx == idx),
             low_note_label: SharedString::from(note_name(p.config.low_note)),
             high_note_label: SharedString::from(note_name(p.config.high_note)),
         }
@@ -510,15 +554,14 @@ impl UiState {
         self.selected_pad = pad_idx;
         self.rec_left.clear();
         self.rec_right.clear();
-        self.recording_pad = Some(pad_idx);
+        self.recording = Some(RecordingSession::start(pad_idx));
         self.bridge.start_recording();
-        self.status_text = format!("Recording Pad {} (release to stop)", pad_idx + 1);
         self.dirty_waveform = true;
         self.dirty_adsr = true;
     }
 
     fn finish_recording(&mut self) {
-        let Some(pad_idx) = self.recording_pad.take() else {
+        let Some(rec) = self.recording.take() else {
             return;
         };
         self.bridge.stop_recording();
@@ -534,16 +577,10 @@ impl UiState {
             .chain(right.iter())
             .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
 
-        if left.is_empty() || peak < 1e-6 {
-            let (ni, ch, act_mask, sil) = self.bridge.input_diag();
-            let frames = left.len();
-            self.status_text =
-                format!("No sidechain audio (in={ni} ch={ch} act={act_mask} sil={sil} f={frames})");
-        } else {
-            let secs = left.len() as f32 / sr as f32;
-            self.bridge.commit_recorded_pad(pad_idx, sr, left, right);
+        if !left.is_empty() && peak >= 1e-6 {
+            self.bridge
+                .commit_recorded_pad(rec.pad_idx, sr, left, right);
             self.pads = self.bridge.snapshot_pads();
-            self.status_text = format!("Recorded {secs:.2}s onto Pad {}", pad_idx + 1);
         }
         self.dirty_waveform = true;
         self.dirty_adsr = true;
@@ -552,14 +589,8 @@ impl UiState {
     pub(super) fn load_file_into_pad(&mut self, target_pad: usize, path: &str) {
         let pad_idx = target_pad.min(NUM_PADS - 1);
         self.selected_pad = pad_idx;
-        match self.bridge.load_pad_wav(pad_idx, path) {
-            Ok(file_name) => {
-                self.pads = self.bridge.snapshot_pads();
-                self.status_text = format!("Loaded {file_name}");
-            }
-            Err(err) => {
-                self.status_text = format!("WAV error: {err}");
-            }
+        if self.bridge.load_pad_wav(pad_idx, path).is_ok() {
+            self.pads = self.bridge.snapshot_pads();
         }
         self.dirty_waveform = true;
         self.dirty_adsr = true;
@@ -571,14 +602,17 @@ impl UiState {
             self.ctrl_held = ctrl_held;
             changed = true;
         }
-        if let Some(pad_idx) = self.recording_pad {
+        let sc_active = is_sidechain_active(&self.bridge);
+        if self.sidechain_active != sc_active {
+            self.sidechain_active = sc_active;
+            changed = true;
+        }
+        if let Some(rec) = &mut self.recording {
             let sr = self.bridge.sample_rate();
             let max_frames = usize::try_from(sr).unwrap_or(44_100) * MAX_RECORD_SECONDS;
             self.bridge
                 .drain_captured_frames(&mut self.rec_left, &mut self.rec_right, max_frames);
-            let secs = self.rec_left.len() as f32 / sr as f32;
-            let peak_pct = (self.bridge.input_peak().clamp(0.0, 1.0) * 100.0).round() as i32;
-            self.status_text = format!("Rec Pad {}  {secs:.1}s  in {peak_pct}%", pad_idx + 1);
+            rec.tick();
             self.dirty_waveform = true;
             changed = true;
         }
@@ -671,8 +705,9 @@ impl UiState {
 pub(super) fn bind_window(
     window: &SamplerWindow,
     bridge: Arc<SharedAudioBridge>,
+    url_open_mode: UrlOpenMode,
 ) -> Rc<RefCell<UiState>> {
-    let state = Rc::new(RefCell::new(UiState::new(bridge)));
+    let state = Rc::new(RefCell::new(UiState::new(bridge, url_open_mode)));
 
     {
         let mut st = state.borrow_mut();
@@ -689,12 +724,8 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_preset_prev(move || {
             let mut s = st.borrow_mut();
-            match s.bridge.step_preset(-1) {
-                Ok(name) => {
-                    s.reload_pads_from_bridge();
-                    s.status_text = format!("Loaded '{name}'");
-                }
-                Err(err) => s.status_text = err.to_string(),
+            if s.bridge.step_preset(-1).is_ok() {
+                s.reload_pads_from_bridge();
             }
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
@@ -706,12 +737,8 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_preset_next(move || {
             let mut s = st.borrow_mut();
-            match s.bridge.step_preset(1) {
-                Ok(name) => {
-                    s.reload_pads_from_bridge();
-                    s.status_text = format!("Loaded '{name}'");
-                }
-                Err(err) => s.status_text = err.to_string(),
+            if s.bridge.step_preset(1).is_ok() {
+                s.reload_pads_from_bridge();
             }
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
@@ -723,14 +750,10 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_preset_select(move |idx| {
             let mut s = st.borrow_mut();
-            if let Ok(i) = usize::try_from(idx) {
-                match s.bridge.select_preset(i) {
-                    Ok(name) => {
-                        s.reload_pads_from_bridge();
-                        s.status_text = format!("Loaded '{name}'");
-                    }
-                    Err(err) => s.status_text = err.to_string(),
-                }
+            if let Ok(i) = usize::try_from(idx)
+                && s.bridge.select_preset(i).is_ok()
+            {
+                s.reload_pads_from_bridge();
             }
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
@@ -742,10 +765,8 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_preset_save(move || {
             let mut s = st.borrow_mut();
-            match s.bridge.save_preset() {
-                Ok(name) => s.status_text = format!("Saved '{name}'"),
-                Err(err) => s.status_text = err.to_string(),
-            }
+            // Factory presets are read-only; failure is silent (Save button is disabled).
+            let _ = s.bridge.save_preset();
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
             }
@@ -782,7 +803,6 @@ pub(super) fn bind_window(
                     return;
                 };
                 if entry.is_factory() {
-                    s.status_text = String::from("Default preset is read-only");
                     None
                 } else {
                     let current = entry.name.clone();
@@ -790,15 +810,13 @@ pub(super) fn bind_window(
                     Some(current)
                 }
             };
-            if let Some(w) = weak.upgrade() {
-                if let Some(current_name) = maybe_name {
-                    w.invoke_begin_preset_edit(
-                        SharedString::from("RENAME"),
-                        SharedString::from(current_name),
-                    );
-                } else {
-                    st.borrow_mut().sync_window(&w);
-                }
+            if let Some(current_name) = maybe_name
+                && let Some(w) = weak.upgrade()
+            {
+                w.invoke_begin_preset_edit(
+                    SharedString::from("RENAME"),
+                    SharedString::from(current_name),
+                );
             }
         });
     }
@@ -808,15 +826,13 @@ pub(super) fn bind_window(
         window.on_preset_name_committed(move |raw_name| {
             let mut s = st.borrow_mut();
             match s.preset_edit_mode.take() {
-                Some(PresetEditMode::SaveAs) => match s.bridge.save_preset_as(raw_name.as_str()) {
-                    Ok(name) => s.status_text = format!("Saved new preset '{name}'"),
-                    Err(err) => s.status_text = err.to_string(),
-                },
+                Some(PresetEditMode::SaveAs) => {
+                    // Invalid or duplicate names fail silently (no status pill).
+                    let _ = s.bridge.save_preset_as(raw_name.as_str());
+                }
                 Some(PresetEditMode::Rename(idx)) => {
-                    match s.bridge.rename_preset(idx, raw_name.as_str()) {
-                        Ok(name) => s.status_text = format!("Renamed preset to '{name}'"),
-                        Err(err) => s.status_text = err.to_string(),
-                    }
+                    // Invalid or duplicate names fail silently (no status pill).
+                    let _ = s.bridge.rename_preset(idx, raw_name.as_str());
                 }
                 None => {}
             }
@@ -836,14 +852,10 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_preset_delete(move |idx| {
             let mut s = st.borrow_mut();
-            if let Ok(i) = usize::try_from(idx) {
-                match s.bridge.delete_preset(i) {
-                    Ok(removed) => {
-                        s.reload_pads_from_bridge();
-                        s.status_text = format!("Deleted '{removed}'");
-                    }
-                    Err(err) => s.status_text = err.to_string(),
-                }
+            if let Ok(i) = usize::try_from(idx)
+                && s.bridge.delete_preset(i).is_ok()
+            {
+                s.reload_pads_from_bridge();
             }
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
@@ -855,11 +867,33 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_preset_revert(move || {
             let mut s = st.borrow_mut();
-            let name = s.bridge.revert_preset();
+            // Reverted preset name is unused without a status pill; `sync_window` refreshes UI.
+            let _ = s.bridge.revert_preset();
             s.reload_pads_from_bridge();
-            s.status_text = format!("Reverted '{name}'");
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
+            }
+        });
+    }
+
+    // Sidechain LED help link
+    {
+        let st = Rc::clone(&state);
+        window.on_sidechain_help_clicked(move || {
+            let direct_opener: Option<UrlOpener> = {
+                let mut s = st.borrow_mut();
+                match &mut s.url_open_mode {
+                    UrlOpenMode::Deferred { pending } => {
+                        *pending = Some(SIDECHAIN_HELP_URL);
+                        None
+                    }
+                    #[cfg(any(feature = "preview", test))]
+                    UrlOpenMode::Immediate(opener) => Some(Rc::clone(opener)),
+                }
+            };
+            // Invoke outside any `RefCell<UiState>` borrow so re-entrant UI callbacks cannot panic.
+            if let Some(opener) = direct_opener {
+                opener(SIDECHAIN_HELP_URL);
             }
         });
     }
@@ -874,7 +908,6 @@ pub(super) fn bind_window(
             s.pressed_note = None;
             s.playing_pad = None;
             s.auditioning = false;
-            s.status_text = String::from("Stopped all voices");
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
             }
@@ -889,7 +922,6 @@ pub(super) fn bind_window(
             let mut s = st.borrow_mut();
             s.bridge.clear_all_pads();
             s.pads = s.bridge.snapshot_pads();
-            s.status_text = String::from("Cleared all pads");
             s.dirty_waveform = true;
             s.dirty_adsr = true;
             if let Some(w) = weak.upgrade() {
@@ -933,7 +965,7 @@ pub(super) fn bind_window(
         window.on_pad_released(move |idx| {
             let pad_idx = usize::try_from(idx).unwrap_or(0).min(NUM_PADS - 1);
             let mut s = st.borrow_mut();
-            if s.recording_pad == Some(pad_idx) {
+            if s.recording.is_some_and(|rec| rec.pad_idx == pad_idx) {
                 s.finish_recording();
             } else {
                 s.playing_pad = None;
@@ -956,7 +988,6 @@ pub(super) fn bind_window(
                 && s.pads[idx].name != cleaned
             {
                 s.pads[idx].name.clone_from(&cleaned);
-                s.status_text = format!("Renamed pad {} to {cleaned}", idx + 1);
             }
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
@@ -992,7 +1023,6 @@ pub(super) fn bind_window(
         window.on_load_clicked(move || {
             let mut s = st.borrow_mut();
             s.open_file_dialog_requested = true;
-            s.status_text = String::from("Select a WAV file to load");
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
             }
@@ -1032,7 +1062,6 @@ pub(super) fn bind_window(
             let idx = s.selected_pad;
             s.bridge.clear_pad(idx);
             s.pads = s.bridge.snapshot_pads();
-            s.status_text = format!("Cleared Pad {}", idx + 1);
             s.dirty_waveform = true;
             s.dirty_adsr = true;
             if let Some(w) = weak.upgrade() {
@@ -1440,13 +1469,11 @@ pub(super) fn bind_window(
                         c.high_note = note;
                     }
                 });
-                s.status_text = format!("Root set to {}", note_name(note));
             } else {
                 if let Some(prev) = s.pressed_note.replace(note) {
                     s.bridge.push_note_off(prev);
                 }
                 s.bridge.push_note_on(note, 0.85);
-                s.status_text = format!("Playing {}", note_name(note));
             }
             if let Some(w) = weak.upgrade() {
                 s.sync_window(&w);
@@ -1467,7 +1494,6 @@ pub(super) fn bind_window(
                 s.bridge.push_note_off(prev);
                 s.bridge.push_note_on(note, 0.85);
                 s.pressed_note = Some(note);
-                s.status_text = format!("Playing {}", note_name(note));
                 if let Some(w) = weak.upgrade() {
                     s.sync_window(&w);
                 }
@@ -1489,6 +1515,12 @@ pub(super) fn bind_window(
     }
 
     state
+}
+
+#[inline]
+fn is_sidechain_active(bridge: &SharedAudioBridge) -> bool {
+    let (_, _, act_mask, _) = bridge.input_diag();
+    (act_mask & (1 << 1)) != 0
 }
 
 #[inline]
@@ -1573,7 +1605,11 @@ fn key_norm_bounds(base: i16, midi: i16) -> (f32, f32) {
 pub(crate) fn run_preview() -> Result<(), slint::PlatformError> {
     let bridge = Arc::new(SharedAudioBridge::new());
     let window = SamplerWindow::new()?;
-    let _state = bind_window(&window, bridge);
+    let _state = bind_window(
+        &window,
+        bridge,
+        UrlOpenMode::Immediate(Rc::new(crate::platform::open_url)),
+    );
     window.run()
 }
 

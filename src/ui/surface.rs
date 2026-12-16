@@ -9,7 +9,7 @@ use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{LogicalPosition, PhysicalSize, SharedString};
 
 use super::platform::{XrgbPixel, ensure_software_platform, take_last_created_window};
-use super::{NUM_PADS, SamplerWindow, UiMouseResult, UiState, bind_window};
+use super::{NUM_PADS, SamplerWindow, UiMouseResult, UiState, UrlOpenMode, bind_window};
 use crate::bridge::SharedAudioBridge;
 
 /// Upper bound per dimension to prevent overflow or runaway allocation from hostile host rects.
@@ -52,7 +52,7 @@ impl ViewSurface {
             u32::try_from(w).ok()?,
             u32::try_from(h).ok()?,
         ));
-        let state = bind_window(&window, bridge);
+        let state = bind_window(&window, bridge, UrlOpenMode::Deferred { pending: None });
 
         let mut surface = Self {
             window,
@@ -164,6 +164,26 @@ impl ViewSurface {
         true
     }
 
+    /// Returns whether a UI click queued a URL to open after the event handler unwinds.
+    #[cfg(any(target_os = "windows", test))]
+    #[must_use]
+    pub(crate) fn has_pending_url(&self) -> bool {
+        matches!(
+            self.state.borrow().url_open_mode,
+            UrlOpenMode::Deferred { pending: Some(_) }
+        )
+    }
+
+    /// Takes any queued URL so the host backend can open it outside Slint's event dispatch.
+    #[must_use]
+    pub(crate) fn take_pending_url(&mut self) -> Option<&'static str> {
+        match &mut self.state.borrow_mut().url_open_mode {
+            UrlOpenMode::Deferred { pending } => pending.take(),
+            #[cfg(any(feature = "preview", test))]
+            UrlOpenMode::Immediate(_) => None,
+        }
+    }
+
     #[must_use]
     pub(crate) fn is_text_input_active(&self) -> bool {
         self.window.get_editing_pad_name() || self.window.get_editing_preset_name()
@@ -263,8 +283,28 @@ impl ViewSurface {
     }
 
     #[cfg(test)]
-    pub(super) fn status_text(&self) -> String {
-        self.window.get_status_text().to_string()
+    pub(super) fn sidechain_active(&self) -> bool {
+        self.window.get_sidechain_active()
+    }
+
+    #[cfg(test)]
+    pub(super) fn recording(&self) -> bool {
+        self.window.get_recording()
+    }
+
+    #[cfg(test)]
+    pub(super) fn recording_blink_on(&self) -> bool {
+        self.window.get_recording_blink_on()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_url_opener(&mut self, opener: impl Fn(&str) + 'static) {
+        self.state.borrow_mut().url_open_mode = UrlOpenMode::Immediate(Rc::new(opener));
+    }
+
+    #[cfg(test)]
+    pub(super) fn state_handle(&self) -> Rc<RefCell<UiState>> {
+        Rc::clone(&self.state)
     }
 
     fn render_now(&mut self) {

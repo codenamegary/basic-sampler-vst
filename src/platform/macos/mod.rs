@@ -5,6 +5,7 @@ mod protocol;
 
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::{Arc, OnceLock};
 
@@ -36,6 +37,17 @@ use crate::ui::ViewSurface;
 #[must_use]
 pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
     is_macos_platform_type(platform_type)
+}
+
+/// Opens `url` in the default browser on the UI thread, ignoring failures silently.
+pub(crate) fn open_url(url: &str) {
+    // Failure is silent by design (no status pill).
+    let _ = Command::new("open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 pub(crate) struct NativeWindow {
@@ -787,6 +799,9 @@ unsafe extern "C" fn view_mouse_up(self_id: Id, _cmd: Sel, _event: Id) {
         return;
     };
     let dirty = surface.on_mouse_up();
+    if let Some(url) = surface.take_pending_url() {
+        open_url(url);
+    }
     // SAFETY: `self_id` is a live `NSView`; sync first responder with inline text editing.
     unsafe { sync_first_responder(self_id, surface.is_text_input_active()) };
     if dirty {
