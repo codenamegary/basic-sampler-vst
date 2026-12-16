@@ -14,14 +14,16 @@ use ffi::{
     ANY_PROPERTY_TYPE, Atom, BUTTON_PRESS, BUTTON_PRESS_MASK, BUTTON_RELEASE, BUTTON_RELEASE_MASK,
     BUTTON1, CLIENT_MESSAGE, CONFIGURE_NOTIFY, CONTROL_MASK, CURRENT_TIME, CW_BACK_PIXMAP,
     CW_BORDER_PIXEL, CW_COLORMAP, CW_EVENT_MASK, Display, ENTER_NOTIFY, ENTER_WINDOW_MASK, EXPOSE,
-    EXPOSURE_MASK, Gc, INPUT_OUTPUT, KEY_PRESS, KEY_PRESS_MASK, KEY_RELEASE, KEY_RELEASE_MASK,
-    LEAVE_NOTIFY, LEAVE_WINDOW_MASK, LSB_FIRST, MOTION_NOTIFY, NO_EVENT_MASK, POINTER_MOTION_MASK,
-    PROP_MODE_REPLACE, SELECTION_NOTIFY, SHIFT_MASK, STRUCTURE_NOTIFY_MASK, TIMER_INTERVAL_MS,
-    Time, Window, X11Lib, XA_ATOM, XClientMessageData, XClientMessageEvent, XEvent, XImage,
-    XSelectionEvent, XSetWindowAttributes, XWindowAttributes, Z_PIXMAP,
+    EXPOSURE_MASK, FOCUS_CHANGE_MASK, FOCUS_OUT, Gc, INPUT_OUTPUT, KEY_PRESS, KEY_PRESS_MASK,
+    KEY_RELEASE, KEY_RELEASE_MASK, KeySym, LEAVE_NOTIFY, LEAVE_WINDOW_MASK, LSB_FIRST,
+    MOTION_NOTIFY, NO_EVENT_MASK, POINTER_MOTION_MASK, PROP_MODE_REPLACE, REVERT_TO_PARENT,
+    SELECTION_NOTIFY, SHIFT_MASK, STRUCTURE_NOTIFY_MASK, TIMER_INTERVAL_MS, Time, Window, X11Lib,
+    XA_ATOM, XClientMessageData, XClientMessageEvent, XEvent, XImage, XSelectionEvent,
+    XSetWindowAttributes, XWindowAttributes, Z_PIXMAP,
 };
 use protocol::{
     decode_xdnd_root_xy, pack_pixels_for_x11, parse_file_dialog_output, parse_xdnd_uri_list,
+    x11_key_to_slint_text,
 };
 use runloop::RunLoopRegistration;
 
@@ -212,6 +214,17 @@ impl X11State {
                 let shift = (ev.state & SHIFT_MASK) != 0;
                 self.ctrl_down = ctrl;
                 let res = self.surface.on_mouse_down(ev.x, ev.y, ctrl, shift);
+                if self.surface.is_text_input_active() {
+                    // SAFETY: `self.display` and `self.window` are live; claim X11 focus while editing.
+                    unsafe {
+                        (self.x11.set_input_focus)(
+                            self.display,
+                            self.window,
+                            REVERT_TO_PARENT,
+                            CURRENT_TIME,
+                        );
+                    }
+                }
                 if res.open_file_dialog {
                     if let Some(path) = open_wav_file_dialog() {
                         return self.surface.load_file_into_selected_pad(&path);
@@ -227,15 +240,49 @@ impl X11State {
                     return false;
                 }
                 self.ctrl_down = (ev.state & CONTROL_MASK) != 0;
-                self.surface.on_mouse_up()
+                let dirty = self.surface.on_mouse_up();
+                if self.surface.is_text_input_active() {
+                    // SAFETY: `self.display` and `self.window` are live; ensure focus after click-to-edit.
+                    unsafe {
+                        (self.x11.set_input_focus)(
+                            self.display,
+                            self.window,
+                            REVERT_TO_PARENT,
+                            CURRENT_TIME,
+                        );
+                    }
+                }
+                dirty
             }
             KEY_PRESS | KEY_RELEASE => {
                 // SAFETY: `kind` is `KEY_PRESS` or `KEY_RELEASE`, so `event.key` is active.
-                let ev = unsafe { event.key };
+                let mut ev = unsafe { event.key };
                 let ctrl = (ev.state & CONTROL_MASK) != 0;
                 self.ctrl_down = ctrl;
-                false
+                let mut buf = [0u8; 32];
+                let mut keysym: KeySym = 0;
+                // SAFETY: `ev` is a valid `XKeyEvent` and `buf` holds `buf.len()` writable bytes.
+                let count = unsafe {
+                    (self.x11.lookup_string)(
+                        &mut ev,
+                        buf.as_mut_ptr().cast::<c_char>(),
+                        i32::try_from(buf.len()).unwrap_or(32),
+                        &mut keysym,
+                        ptr::null_mut(),
+                    )
+                };
+                let len = usize::try_from(count).unwrap_or(0).min(buf.len());
+                if let Some(text) = x11_key_to_slint_text(keysym, &buf[..len]) {
+                    if kind == KEY_PRESS {
+                        self.surface.on_key_pressed(&text)
+                    } else {
+                        self.surface.on_key_released(&text)
+                    }
+                } else {
+                    false
+                }
             }
+            FOCUS_OUT => self.surface.on_focus_lost(),
             ENTER_NOTIFY | LEAVE_NOTIFY => {
                 // SAFETY: `kind` is `ENTER_NOTIFY` or `LEAVE_NOTIFY`, so `event.crossing` is active.
                 let ev = unsafe { event.crossing };
@@ -659,6 +706,7 @@ impl NativeWindow {
                 | STRUCTURE_NOTIFY_MASK
                 | KEY_PRESS_MASK
                 | KEY_RELEASE_MASK
+                | FOCUS_CHANGE_MASK
                 | ENTER_WINDOW_MASK
                 | LEAVE_WINDOW_MASK,
             colormap,
@@ -781,6 +829,43 @@ impl NativeWindow {
             (state.x11.resize_window)(state.display, state.window, uw, uh);
         }
         state.paint();
+    }
+
+    pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
+        if self.state_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let consumed = state.surface.on_key_pressed(text);
+        if consumed {
+            state.paint();
+        }
+        consumed
+    }
+
+    pub(crate) fn on_key_released(&mut self, text: &str) -> bool {
+        if self.state_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let consumed = state.surface.on_key_released(text);
+        if consumed {
+            state.paint();
+        }
+        consumed
+    }
+
+    pub(crate) fn on_focus_lost(&mut self) {
+        if self.state_ptr.is_null() {
+            return;
+        }
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        if state.surface.on_focus_lost() {
+            state.paint();
+        }
     }
 
     pub(crate) fn destroy(&mut self) {

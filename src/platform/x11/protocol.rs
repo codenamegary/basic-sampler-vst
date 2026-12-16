@@ -144,6 +144,44 @@ pub(super) fn parse_file_dialog_output(stdout: &[u8]) -> Option<String> {
     }
 }
 
+/// Maps an X11 keysym and `XLookupString` bytes into a Slint `WindowEvent` key string.
+#[must_use]
+pub(super) fn x11_key_to_slint_text(keysym: u64, bytes: &[u8]) -> Option<String> {
+    use slint::platform::Key;
+
+    let special = match keysym {
+        0xFF08 => Some(Key::Backspace),
+        0xFF09 => Some(Key::Tab),
+        0xFF0D | 0xFF8D => Some(Key::Return),
+        0xFF1B => Some(Key::Escape),
+        0xFF50 => Some(Key::Home),
+        0xFF51 => Some(Key::LeftArrow),
+        0xFF53 => Some(Key::RightArrow),
+        0xFF57 => Some(Key::End),
+        0xFFFF => Some(Key::Delete),
+        _ => None,
+    };
+    if let Some(key) = special {
+        return Some(String::from(char::from(key)));
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        let filtered: String = s.chars().filter(|c| !c.is_control()).collect();
+        if !filtered.is_empty() {
+            return Some(filtered);
+        }
+        return None;
+    }
+    let latin1: String = bytes
+        .iter()
+        .map(|&b| char::from(b))
+        .filter(|c| !c.is_control())
+        .collect();
+    (!latin1.is_empty()).then_some(latin1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +242,29 @@ mod tests {
         );
         assert_eq!(parse_file_dialog_output(b"\r\n"), None);
         assert_eq!(parse_file_dialog_output(b""), None);
+    }
+
+    #[test]
+    fn maps_x11_keysyms_and_printable_bytes_to_slint_text() {
+        use slint::platform::Key;
+
+        assert_eq!(
+            x11_key_to_slint_text(0xFF0D, b"\r").as_deref(),
+            Some(String::from(char::from(Key::Return)).as_str())
+        );
+        assert_eq!(
+            x11_key_to_slint_text(0xFF1B, b"\x1b").as_deref(),
+            Some(String::from(char::from(Key::Escape)).as_str())
+        );
+        assert_eq!(
+            x11_key_to_slint_text(0xFF08, b"\x08").as_deref(),
+            Some(String::from(char::from(Key::Backspace)).as_str())
+        );
+        assert_eq!(
+            x11_key_to_slint_text(0xFF51, b"").as_deref(),
+            Some(String::from(char::from(Key::LeftArrow)).as_str())
+        );
+        assert_eq!(x11_key_to_slint_text(0x0061, b"a").as_deref(), Some("a"));
+        assert_eq!(x11_key_to_slint_text(0xFFE1, b""), None); // Shift modifier alone
     }
 }

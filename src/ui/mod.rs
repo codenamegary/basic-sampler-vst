@@ -686,7 +686,24 @@ pub(super) fn bind_window(
         });
     }
 
-    // Inspector header actions: Rec (hold), Load, Play (hold), Clear
+    // Inspector header actions: Rec (hold), Load, Play (hold), Clear, Rename
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        window.on_pad_renamed(move |new_name| {
+            let mut s = st.borrow_mut();
+            let idx = s.selected_pad;
+            if let Some(cleaned) = s.bridge.rename_pad(idx, new_name.as_str())
+                && s.pads[idx].name != cleaned
+            {
+                s.pads[idx].name.clone_from(&cleaned);
+                s.status_text = format!("Renamed pad {} to {cleaned}", idx + 1);
+            }
+            if let Some(w) = weak.upgrade() {
+                s.sync_window(&w);
+            }
+        });
+    }
     {
         let st = Rc::clone(&state);
         let weak = window.as_weak();

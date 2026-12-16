@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Mutex};
 
 use crate::sampler::{
-    NUM_PADS, PadConfig, PadState, SamplerEngine, create_starter_sample, decode_state, encode_state,
+    NUM_PADS, PadConfig, PadState, SamplerEngine, create_starter_sample, decode_state,
+    encode_state, sanitize_pad_name,
 };
 use crate::wav::{SampleBuffer, WavError, load_wav_file};
 
@@ -73,6 +74,7 @@ impl SharedAudioBridge {
     pub(crate) fn new() -> Self {
         let mut pads: [PadState; NUM_PADS] = std::array::from_fn(PadState::empty);
         pads[0].name = String::from("Warm Keys");
+        pads[0].is_starter = true;
         pads[0].buffer = Some(Arc::new(create_starter_sample()));
 
         let capture_left = (0..CAPTURE_CAPACITY)
@@ -236,6 +238,7 @@ impl SharedAudioBridge {
             }
             guard[idx].file_path = None;
             guard[idx].is_recorded = true;
+            guard[idx].is_starter = false;
             guard[idx].config.trim_start = 0.0;
             guard[idx].config.trim_end = 1.0;
             guard[idx].buffer.replace(decoded)
@@ -299,6 +302,20 @@ impl SharedAudioBridge {
         };
         f(&mut guard[idx].config);
         self.pad_revision.fetch_add(1, Ordering::Release);
+    }
+
+    #[must_use]
+    pub(crate) fn rename_pad(&self, idx: usize, name: &str) -> Option<String> {
+        if idx >= NUM_PADS {
+            return None;
+        }
+        let cleaned = sanitize_pad_name(name)?;
+        let mut guard = match self.pads.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard[idx].name.clone_from(&cleaned);
+        Some(cleaned)
     }
 
     pub(crate) fn clear_pad(&self, idx: usize) {
@@ -379,6 +396,7 @@ impl SharedAudioBridge {
             guard[idx].name = stem;
             guard[idx].file_path = Some(path.to_string());
             guard[idx].is_recorded = false;
+            guard[idx].is_starter = false;
             guard[idx].config.trim_start = 0.0;
             guard[idx].config.trim_end = 1.0;
             guard[idx].buffer.replace(decoded)
@@ -421,19 +439,21 @@ impl SharedAudioBridge {
             self.set_gain(decoded.master_gain);
             let mut new_pads: [PadState; NUM_PADS] = std::array::from_fn(PadState::empty);
             for (i, pad_dec) in decoded.pads.into_iter().enumerate().take(NUM_PADS) {
-                let (buffer, is_recorded) = if let Some(embedded) = pad_dec.embedded_audio {
-                    (Some(Arc::new(embedded)), true)
-                } else if let Some(path) = pad_dec.file_path.as_deref() {
-                    (load_wav(Path::new(path)).ok().map(Arc::new), false)
-                } else if i == 0 && pad_dec.name == "Warm Keys" {
-                    (Some(Arc::new(create_starter_sample())), false)
-                } else {
-                    (None, false)
-                };
+                let (buffer, is_recorded, is_starter) =
+                    if let Some(embedded) = pad_dec.embedded_audio {
+                        (Some(Arc::new(embedded)), true, false)
+                    } else if let Some(path) = pad_dec.file_path.as_deref() {
+                        (load_wav(Path::new(path)).ok().map(Arc::new), false, false)
+                    } else if pad_dec.is_starter || (i == 0 && pad_dec.name == "Warm Keys") {
+                        (Some(Arc::new(create_starter_sample())), false, true)
+                    } else {
+                        (None, false, false)
+                    };
                 new_pads[i] = PadState {
                     name: pad_dec.name,
                     file_path: pad_dec.file_path,
                     is_recorded,
+                    is_starter,
                     config: pad_dec.config,
                     buffer,
                 };
@@ -590,5 +610,51 @@ mod tests {
         let pads = restored.snapshot_pads();
         assert_eq!(pads[2].name, "kick");
         assert_eq!(pads[2].buffer.as_ref().map(|b| b.len()), Some(8));
+    }
+
+    #[test]
+    fn rename_pad_trims_caps_and_ignores_blank_input() {
+        let bridge = SharedAudioBridge::new();
+
+        // Arrange / Act: rename with surrounding spaces and control chars.
+        let stored = bridge.rename_pad(1, "  Snare\tHit\n  ");
+        assert_eq!(stored.as_deref(), Some("SnareHit"));
+        assert_eq!(bridge.snapshot_pads()[1].name, "SnareHit");
+
+        // Blank input leaves existing name unchanged.
+        assert_eq!(bridge.rename_pad(1, "   \t\n  "), None);
+        assert_eq!(bridge.snapshot_pads()[1].name, "SnareHit");
+
+        // Long input is capped at MAX_PAD_NAME_CHARS (24).
+        let long = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let capped = bridge.rename_pad(1, long);
+        assert_eq!(capped.as_deref(), Some("ABCDEFGHIJKLMNOPQRSTUVWX"));
+        assert_eq!(bridge.snapshot_pads()[1].name, "ABCDEFGHIJKLMNOPQRSTUVWX");
+
+        // Out-of-bounds pad index is ignored.
+        assert_eq!(bridge.rename_pad(NUM_PADS, "Nope"), None);
+    }
+
+    #[test]
+    fn renamed_starter_pad_preserves_audio_across_state_round_trip() {
+        let bridge = SharedAudioBridge::new();
+        assert!(bridge.snapshot_pads()[0].buffer.is_some());
+
+        assert_eq!(
+            bridge.rename_pad(0, "Electric Keys").as_deref(),
+            Some("Electric Keys")
+        );
+
+        let bytes = bridge.serialize_state();
+        let restored = SharedAudioBridge::new();
+        restored.clear_all_pads();
+        restored.restore_state_with(&bytes, |_| Err(WavError::InvalidHeader));
+
+        let pads = restored.snapshot_pads();
+        assert_eq!(pads[0].name, "Electric Keys");
+        assert!(
+            pads[0].buffer.is_some(),
+            "renamed starter pad should keep starter sample on reload"
+        );
     }
 }

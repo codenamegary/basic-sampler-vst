@@ -19,14 +19,15 @@ use ffi::{
     NS_TRACKING_IN_VISIBLE_RECT, NS_TRACKING_MOUSE_MOVED, NSPasteboardTypeFileURL,
     NSRunLoopCommonModes, OBJC_NO, OBJC_YES, ObjcBool, SURFACE_IVAR_NAME, Sel, TIMER_INTERVAL_SECS,
     VIEW_CLASS_NAME, class, class_addIvar, class_addMethod, class_getInstanceVariable,
-    ivar_getOffset, msg_convert_point, msg_id, msg_id_id, msg_id_ptr_usize, msg_id_rect,
-    msg_init_tracking_area, msg_isize, msg_point, msg_timer_with_interval, msg_usize, msg_void,
-    msg_void_bool, msg_void_id, msg_void_id_id, msg_void_rect, ns_string, ns_string_to_rust,
-    objc_allocateClassPair, objc_lookUpClass, objc_registerClassPair, object_getClass, sel,
+    ivar_getOffset, msg_bool_id, msg_convert_point, msg_id, msg_id_id, msg_id_ptr_usize,
+    msg_id_rect, msg_init_tracking_area, msg_isize, msg_point, msg_timer_with_interval, msg_u16,
+    msg_usize, msg_void, msg_void_bool, msg_void_id, msg_void_id_id, msg_void_rect, ns_string,
+    ns_string_to_rust, objc_allocateClassPair, objc_lookUpClass, objc_registerClassPair,
+    object_getClass, sel,
 };
 use protocol::{
-    checked_bitmap_layout, decode_modifiers, is_macos_platform_type, parse_file_url,
-    point_to_view_xy,
+    checked_bitmap_layout, decode_modifiers, is_macos_platform_type, macos_key_to_slint_text,
+    parse_file_url, point_to_view_xy,
 };
 
 use crate::bridge::SharedAudioBridge;
@@ -152,6 +153,52 @@ impl NativeWindow {
         }
     }
 
+    pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
+        if self.view.is_null() || self.surface_ptr.is_null() {
+            return false;
+        }
+        let _pool = AutoreleasePool::new();
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        let surface = unsafe { &mut *self.surface_ptr };
+        let consumed = surface.on_key_pressed(text);
+        if consumed {
+            // SAFETY: `self.view` is a live `NSView`.
+            unsafe {
+                sync_first_responder(self.view, surface.is_text_input_active());
+                set_needs_display(self.view);
+            }
+        }
+        consumed
+    }
+
+    pub(crate) fn on_key_released(&mut self, text: &str) -> bool {
+        if self.view.is_null() || self.surface_ptr.is_null() {
+            return false;
+        }
+        let _pool = AutoreleasePool::new();
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        let surface = unsafe { &mut *self.surface_ptr };
+        let consumed = surface.on_key_released(text);
+        if consumed {
+            // SAFETY: `self.view` is a live `NSView`.
+            unsafe { set_needs_display(self.view) };
+        }
+        consumed
+    }
+
+    pub(crate) fn on_focus_lost(&mut self) {
+        if self.view.is_null() || self.surface_ptr.is_null() {
+            return;
+        }
+        let _pool = AutoreleasePool::new();
+        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
+        let surface = unsafe { &mut *self.surface_ptr };
+        if surface.on_focus_lost() {
+            // SAFETY: `self.view` is a live `NSView`.
+            unsafe { set_needs_display(self.view) };
+        }
+    }
+
     pub(crate) fn destroy(&mut self) {
         let _pool = AutoreleasePool::new();
 
@@ -243,6 +290,30 @@ fn register_view_class() -> Class {
                     sel(c"acceptsFirstMouse:"),
                     view_accepts_first_mouse as *const () as Imp,
                     ENCODING_BOOL_OBJ.as_ptr(),
+                );
+                class_addMethod(
+                    allocated,
+                    sel(c"acceptsFirstResponder"),
+                    view_accepts_first_responder as *const () as Imp,
+                    ENCODING_BOOL_VOID.as_ptr(),
+                );
+                class_addMethod(
+                    allocated,
+                    sel(c"resignFirstResponder"),
+                    view_resign_first_responder as *const () as Imp,
+                    ENCODING_BOOL_VOID.as_ptr(),
+                );
+                class_addMethod(
+                    allocated,
+                    sel(c"keyDown:"),
+                    view_key_down as *const () as Imp,
+                    ENCODING_VOID_OBJ.as_ptr(),
+                );
+                class_addMethod(
+                    allocated,
+                    sel(c"keyUp:"),
+                    view_key_up as *const () as Imp,
+                    ENCODING_VOID_OBJ.as_ptr(),
                 );
                 class_addMethod(
                     allocated,
@@ -706,7 +777,101 @@ unsafe extern "C" fn view_mouse_up(self_id: Id, _cmd: Sel, _event: Id) {
     let Some(surface) = (unsafe { get_surface(self_id) }) else {
         return;
     };
-    if surface.on_mouse_up() {
+    let dirty = surface.on_mouse_up();
+    // SAFETY: `self_id` is a live `NSView`; sync first responder with inline text editing.
+    unsafe { sync_first_responder(self_id, surface.is_text_input_active()) };
+    if dirty {
+        // SAFETY: `self_id` is a live `NSView`.
+        unsafe { set_needs_display(self_id) };
+    }
+}
+
+/// # Safety
+/// `view` must be a live `NSView`.
+unsafe fn sync_first_responder(view: Id, active: bool) {
+    // SAFETY: `NSView -window` returns null or the owning `NSWindow`.
+    let window = unsafe { msg_id(view, sel(c"window")) };
+    if window.is_null() {
+        return;
+    }
+    if active {
+        // SAFETY: `window` is a live `NSWindow` and `view` is a live `NSView`.
+        let _ = unsafe { msg_bool_id(window, sel(c"makeFirstResponder:"), view) };
+    } else {
+        // SAFETY: `NSWindow -firstResponder` returns the current responder.
+        let current = unsafe { msg_id(window, sel(c"firstResponder")) };
+        if current == view {
+            // SAFETY: Release first responder back to the host window when editing ends.
+            let _ = unsafe { msg_bool_id(window, sel(c"makeFirstResponder:"), ptr::null_mut()) };
+        }
+    }
+}
+
+unsafe extern "C" fn view_accepts_first_responder(self_id: Id, _cmd: Sel) -> ObjcBool {
+    // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
+    let Some(surface) = (unsafe { get_surface(self_id) }) else {
+        return OBJC_NO;
+    };
+    if surface.is_text_input_active() {
+        OBJC_YES
+    } else {
+        OBJC_NO
+    }
+}
+
+unsafe extern "C" fn view_resign_first_responder(self_id: Id, _cmd: Sel) -> ObjcBool {
+    let _pool = AutoreleasePool::new();
+    // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
+    if let Some(surface) = (unsafe { get_surface(self_id) })
+        && surface.on_focus_lost()
+    {
+        // SAFETY: `self_id` is a live `NSView`.
+        unsafe { set_needs_display(self_id) };
+    }
+    OBJC_YES
+}
+
+unsafe extern "C" fn view_key_down(self_id: Id, _cmd: Sel, event: Id) {
+    let _pool = AutoreleasePool::new();
+    // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
+    let Some(surface) = (unsafe { get_surface(self_id) }) else {
+        return;
+    };
+    if !surface.is_text_input_active() {
+        return;
+    }
+    // SAFETY: `event` is a valid AppKit key `NSEvent`.
+    let key_code = unsafe { msg_u16(event, sel(c"keyCode")) };
+    // SAFETY: `event` is a valid AppKit key `NSEvent` returning an autoreleased `NSString`.
+    let chars_obj = unsafe { msg_id(event, sel(c"characters")) };
+    // SAFETY: `chars_obj` is null or a valid `NSString`.
+    let chars = unsafe { ns_string_to_rust(chars_obj) }.unwrap_or_default();
+    if let Some(text) = macos_key_to_slint_text(key_code, &chars)
+        && surface.on_key_pressed(&text)
+    {
+        // SAFETY: `self_id` is a live `NSView`.
+        unsafe {
+            sync_first_responder(self_id, surface.is_text_input_active());
+            set_needs_display(self_id);
+        }
+    }
+}
+
+unsafe extern "C" fn view_key_up(self_id: Id, _cmd: Sel, event: Id) {
+    let _pool = AutoreleasePool::new();
+    // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
+    let Some(surface) = (unsafe { get_surface(self_id) }) else {
+        return;
+    };
+    // SAFETY: `event` is a valid AppKit key `NSEvent`.
+    let key_code = unsafe { msg_u16(event, sel(c"keyCode")) };
+    // SAFETY: `event` is a valid AppKit key `NSEvent` returning an autoreleased `NSString`.
+    let chars_obj = unsafe { msg_id(event, sel(c"characters")) };
+    // SAFETY: `chars_obj` is null or a valid `NSString`.
+    let chars = unsafe { ns_string_to_rust(chars_obj) }.unwrap_or_default();
+    if let Some(text) = macos_key_to_slint_text(key_code, &chars)
+        && surface.on_key_released(&text)
+    {
         // SAFETY: `self_id` is a live `NSView`.
         unsafe { set_needs_display(self_id) };
     }

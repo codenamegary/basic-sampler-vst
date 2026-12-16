@@ -29,8 +29,12 @@ pub(super) const SRCCOPY: u32 = 0x00CC_0020;
 pub(super) const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 pub(super) const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
 
+pub(super) const WM_KILLFOCUS: u32 = 0x0008;
 pub(super) const WM_PAINT: u32 = 0x000F;
 pub(super) const WM_ERASEBKGND: u32 = 0x0014;
+pub(super) const WM_KEYDOWN: u32 = 0x0100;
+pub(super) const WM_KEYUP: u32 = 0x0101;
+pub(super) const WM_CHAR: u32 = 0x0102;
 pub(super) const WM_TIMER: u32 = 0x0113;
 pub(super) const WM_MOUSEMOVE: u32 = 0x0200;
 pub(super) const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -38,8 +42,17 @@ pub(super) const WM_LBUTTONUP: u32 = 0x0202;
 pub(super) const WM_CAPTURECHANGED: u32 = 0x0215;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
 
+pub(super) const VK_BACK: usize = 0x08;
+pub(super) const VK_TAB: usize = 0x09;
+pub(super) const VK_RETURN: usize = 0x0D;
 pub(super) const VK_SHIFT: i32 = 0x10;
 pub(super) const VK_CONTROL: i32 = 0x11;
+pub(super) const VK_ESCAPE: usize = 0x1B;
+pub(super) const VK_END: usize = 0x23;
+pub(super) const VK_HOME: usize = 0x24;
+pub(super) const VK_LEFT: usize = 0x25;
+pub(super) const VK_RIGHT: usize = 0x27;
+pub(super) const VK_DELETE: usize = 0x2E;
 pub(super) const MK_SHIFT: usize = 0x0004;
 pub(super) const MK_CONTROL: usize = 0x0008;
 pub(super) const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
@@ -220,6 +233,7 @@ unsafe extern "system" {
     pub(super) fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
     pub(super) fn SetCapture(hwnd: Hwnd) -> Hwnd;
     pub(super) fn ReleaseCapture() -> i32;
+    pub(super) fn SetFocus(hwnd: Hwnd) -> Hwnd;
     pub(super) fn SetTimer(hwnd: Hwnd, id: usize, elapse_ms: u32, func: *const c_void) -> usize;
     pub(super) fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     pub(super) fn GetAsyncKeyState(vkey: i32) -> i16;

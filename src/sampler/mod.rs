@@ -13,7 +13,26 @@ pub(crate) use state::{decode_state, encode_state};
 
 pub(crate) const NUM_PADS: usize = 8;
 pub(crate) const MAX_VOICES: usize = 32;
+pub(crate) const MAX_PAD_NAME_CHARS: usize = 24;
 pub(crate) const DEFAULT_SAMPLE_RATE: f64 = 44_100.0;
+
+#[must_use]
+pub(crate) fn sanitize_pad_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PAD_NAME_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == cleaned.len() {
+        Some(cleaned)
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
 
 const MIN_RAMP_MS: f64 = 1.5;
 
@@ -61,6 +80,7 @@ pub(crate) struct PadState {
     pub(crate) name: String,
     pub(crate) file_path: Option<String>,
     pub(crate) is_recorded: bool,
+    pub(crate) is_starter: bool,
     pub(crate) config: PadConfig,
     pub(crate) buffer: Option<Arc<SampleBuffer>>,
 }
@@ -72,6 +92,7 @@ impl PadState {
             name: format!("Pad {}", index + 1),
             file_path: None,
             is_recorded: false,
+            is_starter: false,
             config: PadConfig::default(),
             buffer: None,
         }

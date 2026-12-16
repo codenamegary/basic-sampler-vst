@@ -14,6 +14,7 @@ pub(super) type Cursor = Xid;
 pub(super) type Atom = c_ulong;
 pub(super) type Time = c_ulong;
 pub(super) type VisualId = c_ulong;
+pub(super) type KeySym = c_ulong;
 pub(super) type Gc = *mut c_void;
 
 #[repr(C)]
@@ -34,6 +35,7 @@ pub(super) const BUTTON_RELEASE: c_int = 5;
 pub(super) const MOTION_NOTIFY: c_int = 6;
 pub(super) const ENTER_NOTIFY: c_int = 7;
 pub(super) const LEAVE_NOTIFY: c_int = 8;
+pub(super) const FOCUS_OUT: c_int = 10;
 pub(super) const EXPOSE: c_int = 12;
 pub(super) const CONFIGURE_NOTIFY: c_int = 22;
 pub(super) const SELECTION_NOTIFY: c_int = 31;
@@ -50,6 +52,8 @@ pub(super) const LEAVE_WINDOW_MASK: c_long = 1 << 5;
 pub(super) const POINTER_MOTION_MASK: c_long = 1 << 6;
 pub(super) const EXPOSURE_MASK: c_long = 1 << 15;
 pub(super) const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
+pub(super) const FOCUS_CHANGE_MASK: c_long = 1 << 21;
+pub(super) const REVERT_TO_PARENT: c_int = 2;
 
 // CreateWindow attribute value masks
 pub(super) const CW_BACK_PIXMAP: c_ulong = 1 << 0;
@@ -555,6 +559,9 @@ pub(super) struct X11Lib {
         unsafe extern "C" fn(*mut Display, Atom, Atom, Atom, Window, Time) -> c_int,
     pub(super) send_event:
         unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut XEvent) -> c_int,
+    pub(super) lookup_string:
+        unsafe extern "C" fn(*mut XKeyEvent, *mut c_char, c_int, *mut KeySym, *mut c_void) -> c_int,
+    pub(super) set_input_focus: unsafe extern "C" fn(*mut Display, Window, c_int, Time) -> c_int,
     pub(super) free: unsafe extern "C" fn(*mut c_void) -> c_int,
 }
 
@@ -615,6 +622,8 @@ impl X11Lib {
                     get_window_property: load_sym(handle, c"XGetWindowProperty")?,
                     convert_selection: load_sym(handle, c"XConvertSelection")?,
                     send_event: load_sym(handle, c"XSendEvent")?,
+                    lookup_string: load_sym(handle, c"XLookupString")?,
+                    set_input_focus: load_sym(handle, c"XSetInputFocus")?,
                     free: load_sym(handle, c"XFree")?,
                 })
             })()

@@ -7,9 +7,15 @@ const STATE_MAGIC: &[u8; 4] = b"SMPL";
 const STATE_VERSION_V1: u32 = 1;
 const STATE_VERSION_V2: u32 = 2;
 
+const FLAG_PITCH_TRACK: u8 = 1 << 0;
+const FLAG_ONE_SHOT: u8 = 1 << 1;
+const FLAG_MUTED: u8 = 1 << 2;
+const FLAG_STARTER: u8 = 1 << 3;
+
 pub(crate) struct DecodedPadState {
     pub(crate) name: String,
     pub(crate) file_path: Option<String>,
+    pub(crate) is_starter: bool,
     pub(crate) config: PadConfig,
     pub(crate) embedded_audio: Option<SampleBuffer>,
 }
@@ -34,8 +40,10 @@ pub(crate) fn encode_state(master_gain: f64, pads: &[PadState; NUM_PADS]) -> Vec
         out.extend_from_slice(&c.low_note.to_le_bytes());
         out.extend_from_slice(&c.high_note.to_le_bytes());
         out.extend_from_slice(&c.root_note.to_le_bytes());
-        let flags =
-            u8::from(c.pitch_track) | (u8::from(c.one_shot) << 1) | (u8::from(c.muted) << 2);
+        let flags = (if c.pitch_track { FLAG_PITCH_TRACK } else { 0 })
+            | (if c.one_shot { FLAG_ONE_SHOT } else { 0 })
+            | (if c.muted { FLAG_MUTED } else { 0 })
+            | (if pad.is_starter { FLAG_STARTER } else { 0 });
         out.push(flags);
         out.extend_from_slice(&c.gain.to_le_bytes());
         out.extend_from_slice(&c.pan.to_le_bytes());
@@ -99,13 +107,14 @@ pub(crate) fn decode_state(bytes: &[u8]) -> Option<DecodedState> {
         let flags = *bytes.get(cursor)?;
         cursor += 1;
 
+        let is_starter = (flags & FLAG_STARTER) != 0;
         let config = PadConfig {
             low_note,
             high_note,
             root_note,
-            pitch_track: (flags & 1) != 0,
-            one_shot: (flags & 2) != 0,
-            muted: (flags & 4) != 0,
+            pitch_track: (flags & FLAG_PITCH_TRACK) != 0,
+            one_shot: (flags & FLAG_ONE_SHOT) != 0,
+            muted: (flags & FLAG_MUTED) != 0,
             gain: read_f32(bytes, &mut cursor)?.clamp(0.0, 1.5),
             pan: read_f32(bytes, &mut cursor)?.clamp(-1.0, 1.0),
             trim_start: read_f32(bytes, &mut cursor)?.clamp(0.0, 0.99),
@@ -142,6 +151,7 @@ pub(crate) fn decode_state(bytes: &[u8]) -> Option<DecodedState> {
         pads.push(DecodedPadState {
             name,
             file_path,
+            is_starter,
             config,
             embedded_audio,
         });

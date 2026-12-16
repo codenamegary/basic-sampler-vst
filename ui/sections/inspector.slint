@@ -12,6 +12,7 @@ export component Inspector inherits Rectangle {
     in property <bool> pad-loaded: true;
     in property <bool> recording: false;
     in property <bool> auditioning: false;
+    in-out property <bool> editing-name: false;
 
     in property <image> waveform-image: @image-url("../assets/preview-waveform.png");
     in property <image> adsr-image: @image-url("../assets/preview-adsr.png");
@@ -47,6 +48,8 @@ export component Inspector inherits Rectangle {
     callback play-down();
     callback play-up();
     callback clear-pad();
+    callback pad-renamed(string);
+    callback editing-finished();
 
     callback trim-changed(bool, float);
     callback adsr-screen-down(float, float);
@@ -69,6 +72,23 @@ export component Inspector inherits Rectangle {
 
     property <bool> dragging-trim-end: false;
     property <bool> dragging-trim: false;
+    property <string> draft-name: "";
+
+    public function commit-if-editing() {
+        if (root.editing-name) {
+            root.editing-name = false;
+            root.pad-renamed(root.draft-name);
+            root.editing-finished();
+        }
+    }
+
+    public function cancel-if-editing() {
+        if (root.editing-name) {
+            root.editing-name = false;
+            root.draft-name = root.pad-name;
+            root.editing-finished();
+        }
+    }
 
     background: transparent;
 
@@ -82,11 +102,11 @@ export component Inspector inherits Rectangle {
         // Selected pad header + action buttons
         HorizontalLayout {
             height: 26px;
-            alignment: space-between;
+            spacing: 12px;
 
             HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
+                horizontal-stretch: 1;
+                spacing: 4px;
 
                 Rectangle {
                     width: 10px;
@@ -98,13 +118,82 @@ export component Inspector inherits Rectangle {
                     border-color: #00000024;
                 }
 
-                Text {
-                    text: root.pad-name;
-                    font-family: Theme.font-sans;
-                    font-size: 14px;
-                    font-weight: 700;
-                    color: Theme.ink-primary;
-                    vertical-alignment: center;
+                name-box := Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    max-width: 260px;
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    clip: true;
+                    background: root.editing-name
+                        ? #FFFFFF
+                        : (name-touch.has-hover ? #E6E6DF : transparent);
+                    border-width: root.editing-name ? 1.5px : (name-touch.has-hover ? 1px : 0px);
+                    border-color: root.editing-name ? root.pad-accent : Theme.cap-border;
+
+                    name-scope := FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape && root.editing-name) {
+                                root.cancel-if-editing();
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        name-input := TextInput {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            visible: root.editing-name;
+                            read-only: !root.editing-name;
+                            single-line: true;
+                            text <=> root.draft-name;
+                            font-family: Theme.font-sans;
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: Theme.ink-primary;
+                            selection-background-color: root.pad-accent;
+                            selection-foreground-color: #FFFFFF;
+                            vertical-alignment: center;
+
+                            accepted => {
+                                root.commit-if-editing();
+                            }
+
+                            changed has-focus => {
+                                if (!self.has-focus && root.editing-name) {
+                                    root.commit-if-editing();
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.editing-name: Text {
+                        x: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height;
+                        text: root.pad-name;
+                        font-family: Theme.font-sans;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.ink-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    name-touch := TouchArea {
+                        visible: !root.editing-name;
+                        mouse-cursor: text;
+                        clicked => {
+                            root.draft-name = root.pad-name;
+                            root.editing-name = true;
+                            name-input.focus();
+                            name-input.select-all();
+                        }
+                    }
                 }
             }
 
