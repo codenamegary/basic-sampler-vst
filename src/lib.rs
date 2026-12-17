@@ -2,6 +2,8 @@
 
 mod bridge;
 mod platform;
+#[cfg(any(feature = "preview", test))]
+mod preview_audio;
 mod sampler;
 mod ui;
 mod vst3;

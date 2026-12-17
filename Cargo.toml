@@ -19,10 +19,13 @@ harness = false
 
 [features]
 default = []
-preview = ["slint/backend-winit", "slint/renderer-software"]
+preview = ["slint/backend-winit", "slint/renderer-software", "dep:cpal"]
 
 [dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "renderer-software", "compat-1-2"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = { version = "0.18", optional = true }
 
 [build-dependencies]
 slint-build = "1.19"

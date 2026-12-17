@@ -45,6 +45,8 @@ mod generated {
     slint::include_modules!();
 }
 
+#[cfg(any(feature = "preview", test))]
+pub(super) use generated::AudioDeviceData;
 pub(super) use generated::{PadData, PianoKeyData, PresetData, SamplerWindow, ZoneBarData};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1600,17 +1602,141 @@ fn key_norm_bounds(base: i16, midi: i16) -> (f32, f32) {
     }
 }
 
+/// Synchronizes standalone preview Audio I/O lists and status indicators onto `SamplerWindow`.
+#[cfg(any(feature = "preview", test))]
+fn sync_audio_models<B: crate::preview_audio::AudioBackend>(
+    win: &SamplerWindow,
+    host: &crate::preview_audio::PreviewAudioHost<B>,
+    out_model: &Rc<VecModel<AudioDeviceData>>,
+    in_model: &Rc<VecModel<AudioDeviceData>>,
+) {
+    let map_options = |opts: Vec<crate::preview_audio::AudioMenuOption>| -> Vec<AudioDeviceData> {
+        opts.into_iter()
+            .enumerate()
+            .map(|(i, opt)| AudioDeviceData {
+                index: i32::try_from(i).unwrap_or(0),
+                name: SharedString::from(opt.name),
+                detail: SharedString::from(opt.detail),
+                active: opt.active,
+            })
+            .collect()
+    };
+
+    out_model.set_vec(map_options(host.output_options()));
+    in_model.set_vec(map_options(host.input_options()));
+    win.set_audio_output_active(host.is_output_active());
+    win.set_sidechain_active(host.is_sidechain_active());
+    win.set_audio_rate_text(SharedString::from(host.sample_rate_label()));
+    win.set_audio_status_text(SharedString::from(host.status_text()));
+}
+
+/// Binds standalone preview Audio I/O popover models and callbacks onto a `SamplerWindow`.
+#[cfg(any(feature = "preview", test))]
+pub(super) fn bind_standalone_audio<B: crate::preview_audio::AudioBackend + 'static>(
+    window: &SamplerWindow,
+    host: Rc<RefCell<crate::preview_audio::PreviewAudioHost<B>>>,
+) {
+    let out_model = Rc::new(VecModel::default());
+    let in_model = Rc::new(VecModel::default());
+
+    window.set_standalone_mode(true);
+    window.set_audio_outputs(ModelRc::from(Rc::clone(&out_model)));
+    window.set_audio_inputs(ModelRc::from(Rc::clone(&in_model)));
+    sync_audio_models(window, &host.borrow(), &out_model, &in_model);
+
+    {
+        let h = Rc::clone(&host);
+        let weak = window.as_weak();
+        let out_m = Rc::clone(&out_model);
+        let in_m = Rc::clone(&in_model);
+        window.on_audio_output_select(move |idx| {
+            let Ok(i) = usize::try_from(idx) else {
+                return;
+            };
+            let mut audio = h.borrow_mut();
+            audio.select_output_index(i);
+            if let Some(w) = weak.upgrade() {
+                sync_audio_models(&w, &audio, &out_m, &in_m);
+            }
+        });
+    }
+    {
+        let h = Rc::clone(&host);
+        let weak = window.as_weak();
+        let out_m = Rc::clone(&out_model);
+        let in_m = Rc::clone(&in_model);
+        window.on_audio_input_select(move |idx| {
+            let Ok(i) = usize::try_from(idx) else {
+                return;
+            };
+            let mut audio = h.borrow_mut();
+            audio.select_input_index(i);
+            if let Some(w) = weak.upgrade() {
+                sync_audio_models(&w, &audio, &out_m, &in_m);
+            }
+        });
+    }
+    {
+        let h = Rc::clone(&host);
+        let weak = window.as_weak();
+        let out_m = Rc::clone(&out_model);
+        let in_m = Rc::clone(&in_model);
+        window.on_audio_refresh_devices(move || {
+            let mut audio = h.borrow_mut();
+            audio.refresh_devices();
+            if let Some(w) = weak.upgrade() {
+                sync_audio_models(&w, &audio, &out_m, &in_m);
+            }
+        });
+    }
+}
+
 /// Interactive desktop preview using Slint's winit + software backend.
 #[cfg(feature = "preview")]
 pub(crate) fn run_preview() -> Result<(), slint::PlatformError> {
+    use std::time::Duration;
+
+    use crate::preview_audio::{PreviewAudioHost, platform_backend};
+
     let bridge = Arc::new(SharedAudioBridge::new());
+    let host = Rc::new(RefCell::new(PreviewAudioHost::new(
+        Arc::clone(&bridge),
+        platform_backend(),
+    )));
+    host.borrow_mut().start_default_output();
+
     let window = SamplerWindow::new()?;
-    let _state = bind_window(
+    let state = bind_window(
         &window,
         bridge,
         UrlOpenMode::Immediate(Rc::new(crate::platform::open_url)),
     );
-    window.run()
+    bind_standalone_audio(&window, Rc::clone(&host));
+
+    // Drive recording blink, live waveform drain, and sidechain LED polling at 25 Hz.
+    let timer = slint::Timer::default();
+    {
+        let st = Rc::clone(&state);
+        let weak = window.as_weak();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(40),
+            move || {
+                let mut s = st.borrow_mut();
+                let ctrl = s.ctrl_held;
+                if s.on_timer(ctrl)
+                    && let Some(w) = weak.upgrade()
+                {
+                    s.sync_window(&w);
+                }
+            },
+        );
+    }
+
+    let result = window.run();
+    drop(timer);
+    drop(host);
+    result
 }
 
 /// Renders one headless software frame of the sampler UI into RGBA bytes for visual inspection.

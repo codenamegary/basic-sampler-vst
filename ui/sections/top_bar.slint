@@ -2,6 +2,9 @@ import { Theme } from "../theme.slint";
 import { HardwareButton } from "../components/button.slint";
 
 export component TopBar inherits Rectangle {
+    in property <bool> standalone-mode: false;
+    in property <bool> audio-menu-open: false;
+    in property <bool> audio-output-active: false;
     in property <bool> sidechain-active: false;
 
     in property <string> preset-name: "Default Drumkit";
@@ -13,6 +16,7 @@ export component TopBar inherits Rectangle {
     in-out property <string> preset-edit-tag: "SAVE AS";
     in-out property <string> preset-draft-name: "";
 
+    callback audio-toggle-menu();
     callback sidechain-help-clicked();
     callback stop-all();
     callback preset-prev();
@@ -363,10 +367,69 @@ export component TopBar inherits Rectangle {
             }
         }
 
-        // Right cluster: clickable SIDECHAIN status LED + Stop all button
+        // Right cluster: optional standalone AUDIO I/O trigger + SIDECHAIN LED + Stop all
         HorizontalLayout {
-            spacing: 12px;
+            spacing: root.standalone-mode ? 8px : 12px;
             alignment: end;
+
+            if root.standalone-mode: Rectangle {
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius-sm;
+                background: audio-touch.pressed || root.audio-menu-open
+                    ? Theme.well-deep
+                    : (audio-touch.has-hover ? Theme.well-bg : transparent);
+                border-width: 1px;
+                border-color: root.audio-menu-open || audio-touch.has-hover
+                    ? Theme.cap-border-strong
+                    : Theme.well-border;
+
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 8px;
+                    spacing: 5px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 11px;
+                        height: 11px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 5.5px;
+                        background: root.audio-output-active ? Theme.led-green-glow : transparent;
+
+                        Rectangle {
+                            x: 2px;
+                            y: 2px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: root.audio-output-active ? Theme.led-green : Theme.led-dark;
+                            border-width: 1px;
+                            border-color: root.audio-output-active ? #1D834888 : #1F222766;
+                        }
+                    }
+
+                    Text {
+                        text: root.audio-menu-open ? "AUDIO ▴" : "AUDIO ▾";
+                        font-family: Theme.font-sans;
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        letter-spacing: 0.5px;
+                        color: root.audio-output-active || root.audio-menu-open
+                            ? Theme.ink-primary
+                            : Theme.ink-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+
+                audio-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.cancel-preset-edit();
+                        root.audio-toggle-menu();
+                    }
+                }
+            }
 
             Rectangle {
                 height: 26px;
@@ -418,7 +481,11 @@ export component TopBar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => {
                         root.cancel-preset-edit();
-                        root.sidechain-help-clicked();
+                        if (root.standalone-mode) {
+                            root.audio-toggle-menu();
+                        } else {
+                            root.sidechain-help-clicked();
+                        }
                     }
                 }
             }
