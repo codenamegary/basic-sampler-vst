@@ -445,3 +445,79 @@ fn view_surface_defers_sidechain_url_open_until_after_mouse_up() {
     assert!(!surface.has_pending_url());
     assert_eq!(surface.take_pending_url(), None);
 }
+
+#[test]
+fn standalone_audio_popover_binds_devices_and_updates_routing_state() {
+    use crate::preview_audio::{
+        AudioBackend, AudioBackendError, AudioDeviceInfo, PreviewAudioHost, RunningStream,
+    };
+
+    struct StubBackend;
+    impl AudioBackend for StubBackend {
+        fn list_outputs(&self) -> Vec<AudioDeviceInfo> {
+            vec![AudioDeviceInfo {
+                id: "out.0".into(),
+                name: "Headphones".into(),
+                detail: "48.0 kHz".into(),
+                sample_rate_hz: Some(48_000),
+            }]
+        }
+        fn list_inputs(&self) -> Vec<AudioDeviceInfo> {
+            vec![AudioDeviceInfo {
+                id: "in.0".into(),
+                name: "Line In".into(),
+                detail: "44.1 kHz".into(),
+                sample_rate_hz: Some(44_100),
+            }]
+        }
+        fn start_output(
+            &self,
+            _device_id: Option<&str>,
+            _bridge: Arc<SharedAudioBridge>,
+        ) -> Result<RunningStream, AudioBackendError> {
+            Ok(RunningStream::new(48_000, ()))
+        }
+        fn start_input(
+            &self,
+            _device_id: Option<&str>,
+            _bridge: Arc<SharedAudioBridge>,
+        ) -> Result<RunningStream, AudioBackendError> {
+            Ok(RunningStream::new(44_100, ()))
+        }
+    }
+
+    platform::ensure_software_platform();
+    let bridge = Arc::new(SharedAudioBridge::new());
+    let window = SamplerWindow::new().expect("create window");
+    let _adapter = platform::take_last_created_window();
+    let _ui = bind_window(
+        &window,
+        Arc::clone(&bridge),
+        UrlOpenMode::Deferred { pending: None },
+    );
+
+    let host = Rc::new(RefCell::new(PreviewAudioHost::new(
+        Arc::clone(&bridge),
+        StubBackend,
+    )));
+    bind_standalone_audio(&window, Rc::clone(&host));
+
+    assert!(window.get_standalone_mode());
+    assert_eq!(window.get_audio_outputs().row_count(), 3);
+    assert_eq!(window.get_audio_inputs().row_count(), 4);
+    assert!(!window.get_audio_output_active());
+    assert!(!window.get_sidechain_active());
+
+    window.invoke_audio_output_select(2);
+    assert!(window.get_audio_output_active());
+    assert_eq!(window.get_audio_rate_text().as_str(), "48.0 kHz");
+
+    window.invoke_audio_input_select(1); // Test Synth
+    assert!(window.get_sidechain_active());
+
+    window.invoke_audio_input_select(0); // Off
+    assert!(!window.get_sidechain_active());
+
+    window.invoke_audio_refresh_devices();
+    assert_eq!(window.get_audio_outputs().row_count(), 3);
+}
