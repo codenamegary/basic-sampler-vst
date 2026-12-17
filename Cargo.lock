@@ -3567,7 +3567,7 @@ dependencies = [
 
 [[package]]
 name = "sampler"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cpal",
  "i-slint-core",
