@@ -521,3 +521,91 @@ fn standalone_audio_popover_binds_devices_and_updates_routing_state() {
     window.invoke_audio_refresh_devices();
     assert_eq!(window.get_audio_outputs().row_count(), 3);
 }
+
+#[test]
+fn view_surface_reports_cursor_across_controls_keyzones_and_mouse_leave() {
+    let bridge = Arc::new(SharedAudioBridge::new());
+    for idx in 1..NUM_PADS {
+        bridge.clear_pad(idx);
+    }
+    bridge.update_pad_config(0, |c| {
+        c.low_note = 36;
+        c.root_note = 48;
+        c.high_note = 72;
+    });
+    let mut surface =
+        ViewSurface::new(VIEW_WIDTH, VIEW_HEIGHT, Arc::clone(&bridge)).expect("create surface");
+    let _ = surface.present_pixels();
+
+    // Starts default before pointer motion.
+    assert_eq!(surface.cursor(), UiCursor::Default);
+
+    // Controls across the faceplate report their declared Slint mouse-cursor.
+    assert!(surface.on_mouse_move(500, 20, false));
+    assert_eq!(surface.cursor(), UiCursor::Default);
+
+    assert!(surface.on_mouse_move(80, 125, false));
+    assert_eq!(surface.cursor(), UiCursor::Pointer);
+
+    // Factory default preset keeps Save disabled -> not-allowed.
+    assert!(surface.on_mouse_move(385, 23, false));
+    assert_eq!(surface.cursor(), UiCursor::NotAllowed);
+
+    // Inline pad title -> text cursor.
+    assert!(surface.on_mouse_move(390, 71, false));
+    assert_eq!(surface.cursor(), UiCursor::Text);
+
+    // Waveform trim screen -> ew-resize.
+    assert!(surface.on_mouse_move(520, 140, false));
+    assert_eq!(surface.cursor(), UiCursor::EwResize);
+
+    // ADSR screen -> grab on hover.
+    assert!(surface.on_mouse_move(450, 230, false));
+    assert_eq!(surface.cursor(), UiCursor::Grab);
+
+    // Attack rotary knob -> ns-resize.
+    assert!(surface.on_mouse_move(370, 315, false));
+    assert_eq!(surface.cursor(), UiCursor::NsResize);
+
+    // Keyzone bar hover, edge resize, and immediate grab -> grabbing -> grab transitions.
+    let bar_y = 450;
+    assert!(surface.on_mouse_move(850, bar_y, false));
+    assert_eq!(surface.cursor(), UiCursor::Default);
+
+    assert!(surface.on_mouse_move(300, bar_y, false));
+    assert_eq!(surface.cursor(), UiCursor::Grab);
+
+    assert!(surface.on_mouse_down(300, bar_y, false, false).dirty);
+    assert_eq!(surface.cursor(), UiCursor::Grabbing);
+
+    assert!(surface.on_mouse_up());
+    assert_eq!(surface.cursor(), UiCursor::Grab);
+
+    assert!(surface.on_mouse_move(758, bar_y, false));
+    assert_eq!(surface.cursor(), UiCursor::EwResize);
+
+    assert!(surface.on_mouse_down(758, bar_y, false, false).dirty);
+    assert_eq!(surface.cursor(), UiCursor::EwResize);
+
+    assert!(surface.on_mouse_up());
+    assert_eq!(surface.cursor(), UiCursor::EwResize);
+
+    // Moving straight off the zone rail onto a piano key preserves the piano's pointer cursor.
+    assert!(surface.on_mouse_move(40, 560, false));
+    assert_eq!(surface.cursor(), UiCursor::Pointer);
+
+    // Dragging a zone bar off the rail and releasing outside does not leave zone hover stuck.
+    assert!(surface.on_mouse_move(300, bar_y, false));
+    assert_eq!(surface.cursor(), UiCursor::Grab);
+    assert!(surface.on_mouse_down(300, bar_y, false, false).dirty);
+    assert_eq!(surface.cursor(), UiCursor::Grabbing);
+    assert!(surface.on_mouse_move(80, 125, false));
+    assert_eq!(surface.cursor(), UiCursor::Grabbing);
+    assert!(surface.on_mouse_up());
+    assert!(surface.on_mouse_move(80, 125, false));
+    assert_eq!(surface.cursor(), UiCursor::Pointer);
+
+    // Leaving the window resets hover and returns the cursor to default.
+    assert!(surface.on_mouse_leave());
+    assert_eq!(surface.cursor(), UiCursor::Default);
+}

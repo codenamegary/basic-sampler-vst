@@ -1,4 +1,47 @@
-//! Pure X11 protocol helpers: pixel format packing, XDND URI decoding, and dialog output parsing.
+//! Pure X11 protocol helpers: pixel format packing, XDND URI decoding, cursor maps, and dialog output parsing.
+
+use std::ffi::CStr;
+
+use crate::ui::UiCursor;
+
+// Standard `<X11/cursorfont.h>` glyph indices for fallback when `libXcursor` is absent.
+const XC_X_CURSOR: u32 = 0;
+const XC_FLEUR: u32 = 52;
+const XC_HAND1: u32 = 58;
+const XC_HAND2: u32 = 60;
+const XC_SB_H_DOUBLE_ARROW: u32 = 108;
+const XC_SB_V_DOUBLE_ARROW: u32 = 116;
+const XC_XTERM: u32 = 152;
+
+/// Ordered freedesktop/Xcursor theme names for each non-default `UiCursor`.
+#[must_use]
+pub(super) const fn x11_cursor_names(cursor: UiCursor) -> &'static [&'static CStr] {
+    match cursor {
+        UiCursor::Default => &[],
+        UiCursor::Pointer => &[c"pointer", c"hand2", c"hand1"],
+        UiCursor::EwResize => &[c"ew-resize", c"col-resize", c"sb_h_double_arrow"],
+        UiCursor::NsResize => &[c"ns-resize", c"row-resize", c"sb_v_double_arrow"],
+        UiCursor::Grab => &[c"grab", c"openhand", c"hand1"],
+        UiCursor::Grabbing => &[c"grabbing", c"closedhand", c"fleur"],
+        UiCursor::Text => &[c"text", c"xterm"],
+        UiCursor::NotAllowed => &[c"not-allowed", c"no-drop", c"crossed_circle"],
+    }
+}
+
+/// Fallback core X11 cursor font shape (`XCreateFontCursor`), or `None` to inherit default.
+#[must_use]
+pub(super) const fn x11_font_cursor_shape(cursor: UiCursor) -> Option<u32> {
+    match cursor {
+        UiCursor::Default => None,
+        UiCursor::Pointer => Some(XC_HAND2),
+        UiCursor::EwResize => Some(XC_SB_H_DOUBLE_ARROW),
+        UiCursor::NsResize => Some(XC_SB_V_DOUBLE_ARROW),
+        UiCursor::Grab => Some(XC_HAND1),
+        UiCursor::Grabbing => Some(XC_FLEUR),
+        UiCursor::Text => Some(XC_XTERM),
+        UiCursor::NotAllowed => Some(XC_X_CURSOR),
+    }
+}
 
 /// Converts `0x00RRGGBB` software framebuffer pixels to match an X11 visual's depth and RGB masks.
 ///
@@ -307,5 +350,35 @@ mod tests {
                 ("gio".to_string(), vec!["open".to_string(), url.to_string()]),
             ]
         );
+    }
+
+    #[test]
+    fn maps_every_ui_cursor_to_xcursor_names_and_core_font_shapes() {
+        use crate::ui::UiCursor;
+
+        assert_eq!(x11_font_cursor_shape(UiCursor::Default), None);
+        assert!(x11_cursor_names(UiCursor::Default).is_empty());
+
+        for cursor in UiCursor::ALL {
+            if cursor == UiCursor::Default {
+                continue;
+            }
+            assert!(
+                !x11_cursor_names(cursor).is_empty(),
+                "expected themed Xcursor names for {cursor:?}"
+            );
+            assert!(
+                x11_font_cursor_shape(cursor).is_some(),
+                "expected core font cursor fallback for {cursor:?}"
+            );
+        }
+
+        assert_eq!(x11_font_cursor_shape(UiCursor::Pointer), Some(60)); // XC_hand2
+        assert_eq!(x11_font_cursor_shape(UiCursor::EwResize), Some(108)); // XC_sb_h_double_arrow
+        assert_eq!(x11_font_cursor_shape(UiCursor::NsResize), Some(116)); // XC_sb_v_double_arrow
+        assert_eq!(x11_font_cursor_shape(UiCursor::Text), Some(152)); // XC_xterm
+        assert!(x11_cursor_names(UiCursor::Grab).contains(&c"grab"));
+        assert!(x11_cursor_names(UiCursor::Grabbing).contains(&c"grabbing"));
+        assert!(x11_cursor_names(UiCursor::NotAllowed).contains(&c"not-allowed"));
     }
 }

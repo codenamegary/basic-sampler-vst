@@ -38,7 +38,9 @@ pub(super) const ENCODING_USIZE_OBJ: &CStr = c"Q@:@";
 
 pub(super) const TIMER_INTERVAL_SECS: f64 = 0.04;
 
+pub(super) const NS_TRACKING_MOUSE_ENTERED_AND_EXITED: usize = 0x01;
 pub(super) const NS_TRACKING_MOUSE_MOVED: usize = 0x02;
+pub(super) const NS_TRACKING_CURSOR_UPDATE: usize = 0x04;
 pub(super) const NS_TRACKING_ACTIVE_ALWAYS: usize = 0x80;
 pub(super) const NS_TRACKING_IN_VISIBLE_RECT: usize = 0x200;
 

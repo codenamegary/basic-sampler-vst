@@ -8,6 +8,7 @@ pub(super) type Hwnd = *mut c_void;
 pub(super) type Hdc = *mut c_void;
 pub(super) type Hinstance = *mut c_void;
 pub(super) type Hdrop = *mut c_void;
+pub(super) type Hcursor = *mut c_void;
 
 pub(super) const CS_VREDRAW: u32 = 0x0001;
 pub(super) const CS_HREDRAW: u32 = 0x0002;
@@ -38,6 +39,7 @@ pub(super) const WM_SETFOCUS: u32 = 0x0007;
 pub(super) const WM_KILLFOCUS: u32 = 0x0008;
 pub(super) const WM_PAINT: u32 = 0x000F;
 pub(super) const WM_ERASEBKGND: u32 = 0x0014;
+pub(super) const WM_SETCURSOR: u32 = 0x0020;
 pub(super) const WM_GETDLGCODE: u32 = 0x0087;
 pub(super) const WM_KEYDOWN: u32 = 0x0100;
 pub(super) const WM_KEYUP: u32 = 0x0101;
@@ -48,8 +50,13 @@ pub(super) const WM_LBUTTONDOWN: u32 = 0x0201;
 pub(super) const WM_LBUTTONUP: u32 = 0x0202;
 pub(super) const WM_CAPTURECHANGED: u32 = 0x0215;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
+pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP: u32 = 0x8000;
 pub(super) const WM_APP_OPEN_URL: u32 = WM_APP + 1;
+
+pub(super) const TME_LEAVE: u32 = 0x0000_0002;
+pub(super) const SM_CXCURSOR: i32 = 13;
+pub(super) const SM_CYCURSOR: i32 = 14;
 
 pub(super) const VK_SHIFT: i32 = 0x10;
 pub(super) const VK_CONTROL: i32 = 0x11;
@@ -124,6 +131,14 @@ pub(super) struct WinRect {
 pub(super) struct WinPoint {
     pub(super) x: i32,
     pub(super) y: i32,
+}
+
+#[repr(C)]
+pub(super) struct TrackMouseEvent {
+    pub(super) cb_size: u32,
+    pub(super) dw_flags: u32,
+    pub(super) hwnd_track: Hwnd,
+    pub(super) dw_hover_time: u32,
 }
 
 #[repr(C)]
@@ -202,6 +217,7 @@ const _: () = {
     assert!(size_of::<PaintStruct>() == 72);
     assert!(size_of::<BitmapInfoHeader>() == 40);
     assert!(size_of::<OpenFileNameW>() == 152);
+    assert!(size_of::<TrackMouseEvent>() == 24);
 };
 
 #[link(name = "user32")]
@@ -254,7 +270,20 @@ unsafe extern "system" {
     pub(super) fn SetTimer(hwnd: Hwnd, id: usize, elapse_ms: u32, func: *const c_void) -> usize;
     pub(super) fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     pub(super) fn GetAsyncKeyState(vkey: i32) -> i16;
-    pub(super) fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> *mut c_void;
+    pub(super) fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> Hcursor;
+    pub(super) fn CreateCursor(
+        h_inst: Hinstance,
+        x_hot_spot: i32,
+        y_hot_spot: i32,
+        n_width: i32,
+        n_height: i32,
+        pv_and_plane: *const u8,
+        pv_xor_plane: *const u8,
+    ) -> Hcursor;
+    pub(super) fn DestroyCursor(h_cursor: Hcursor) -> i32;
+    pub(super) fn SetCursor(h_cursor: Hcursor) -> Hcursor;
+    pub(super) fn GetSystemMetrics(n_index: i32) -> i32;
+    pub(super) fn TrackMouseEvent(lp_event_track: *mut TrackMouseEvent) -> i32;
     pub(super) fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 

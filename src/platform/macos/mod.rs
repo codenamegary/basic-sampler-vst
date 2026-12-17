@@ -17,22 +17,22 @@ use ffi::{
     ENCODING_BOOL_VOID, ENCODING_USIZE_OBJ, ENCODING_VOID_OBJ, ENCODING_VOID_RECT, Id, Imp,
     K_CG_INTERPOLATION_NONE, K_CG_RENDERING_INTENT_DEFAULT, NS_DRAG_OPERATION_COPY,
     NS_DRAG_OPERATION_NONE, NS_MODAL_RESPONSE_OK, NS_TRACKING_ACTIVE_ALWAYS,
-    NS_TRACKING_IN_VISIBLE_RECT, NS_TRACKING_MOUSE_MOVED, NSPasteboardTypeFileURL,
-    NSRunLoopCommonModes, OBJC_NO, OBJC_YES, ObjcBool, SURFACE_IVAR_NAME, Sel, TIMER_INTERVAL_SECS,
-    VIEW_CLASS_NAME, class, class_addIvar, class_addMethod, class_getInstanceVariable,
-    ivar_getOffset, msg_bool_id, msg_convert_point, msg_id, msg_id_id, msg_id_ptr_usize,
-    msg_id_rect, msg_init_tracking_area, msg_isize, msg_point, msg_timer_with_interval, msg_u16,
-    msg_usize, msg_void, msg_void_bool, msg_void_id, msg_void_id_id, msg_void_rect, ns_string,
-    ns_string_to_rust, objc_allocateClassPair, objc_lookUpClass, objc_registerClassPair,
-    object_getClass, sel,
+    NS_TRACKING_CURSOR_UPDATE, NS_TRACKING_IN_VISIBLE_RECT, NS_TRACKING_MOUSE_ENTERED_AND_EXITED,
+    NS_TRACKING_MOUSE_MOVED, NSPasteboardTypeFileURL, NSRunLoopCommonModes, OBJC_NO, OBJC_YES,
+    ObjcBool, SURFACE_IVAR_NAME, Sel, TIMER_INTERVAL_SECS, VIEW_CLASS_NAME, class, class_addIvar,
+    class_addMethod, class_getInstanceVariable, ivar_getOffset, msg_bool_id, msg_convert_point,
+    msg_id, msg_id_id, msg_id_ptr_usize, msg_id_rect, msg_init_tracking_area, msg_isize, msg_point,
+    msg_timer_with_interval, msg_u16, msg_usize, msg_void, msg_void_bool, msg_void_id,
+    msg_void_id_id, msg_void_rect, ns_string, ns_string_to_rust, objc_allocateClassPair,
+    objc_lookUpClass, objc_registerClassPair, object_getClass, sel,
 };
 use protocol::{
-    checked_bitmap_layout, decode_modifiers, is_macos_platform_type, macos_key_to_slint_text,
-    parse_file_url, point_to_view_xy,
+    checked_bitmap_layout, decode_modifiers, is_macos_platform_type, macos_cursor_selector,
+    macos_key_to_slint_text, parse_file_url, point_to_view_xy,
 };
 
 use crate::bridge::SharedAudioBridge;
-use crate::ui::ViewSurface;
+use crate::ui::{UiCursor, ViewSurface};
 
 #[must_use]
 pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
@@ -50,11 +50,16 @@ pub(crate) fn open_url(url: &str) {
         .spawn();
 }
 
+struct MacViewState {
+    surface: ViewSurface,
+    active_cursor: UiCursor,
+}
+
 pub(crate) struct NativeWindow {
     view: Id,
     timer: Id,
     tracking_area: Id,
-    surface_ptr: *mut ViewSurface,
+    state_ptr: *mut MacViewState,
 }
 
 // SAFETY: `NativeWindow` is only accessed on the DAW UI thread per VST3 `IPlugView` contract.
@@ -81,7 +86,10 @@ impl NativeWindow {
         }
 
         let surface = ViewSurface::new(w, h, bridge)?;
-        let surface_ptr = Box::into_raw(Box::new(surface));
+        let state_ptr = Box::into_raw(Box::new(MacViewState {
+            surface,
+            active_cursor: UiCursor::Default,
+        }));
         let frame = CGRect::new(0.0, 0.0, f64::from(w), f64::from(h));
 
         // SAFETY: `view_cls` is our registered `NSView` subclass; `alloc` + `initWithFrame:`
@@ -96,14 +104,14 @@ impl NativeWindow {
         };
 
         if view.is_null() {
-            // SAFETY: View creation failed, so `surface_ptr` is uniquely owned here.
-            unsafe { drop(Box::from_raw(surface_ptr)) };
+            // SAFETY: View creation failed, so `state_ptr` is uniquely owned here.
+            unsafe { drop(Box::from_raw(state_ptr)) };
             return None;
         }
 
-        // SAFETY: `view` is a live `SamplerVst3View` instance and `surface_ptr` remains valid
+        // SAFETY: `view` is a live `SamplerVst3View` instance and `state_ptr` remains valid
         // until cleared in `destroy`.
-        unsafe { set_surface_ptr(view, surface_ptr) };
+        unsafe { set_state_ptr(view, state_ptr) };
 
         // Register file URL drag-and-drop.
         let ns_array_cls = class(c"NSArray");
@@ -141,21 +149,21 @@ impl NativeWindow {
             view,
             timer,
             tracking_area,
-            surface_ptr,
+            state_ptr,
         })
     }
 
     pub(crate) fn resize(&mut self, width: i32, height: i32) {
-        if self.view.is_null() || self.surface_ptr.is_null() {
+        if self.view.is_null() || self.state_ptr.is_null() {
             return;
         }
         let _pool = AutoreleasePool::new();
         let w = width.max(1);
         let h = height.max(1);
 
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        surface.resize(w, h);
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        state.surface.resize(w, h);
 
         let frame = CGRect::new(0.0, 0.0, f64::from(w), f64::from(h));
         // SAFETY: `self.view` is a live `NSView` owned by this `NativeWindow`.
@@ -167,25 +175,25 @@ impl NativeWindow {
 
     #[must_use]
     pub(crate) fn is_text_input_active(&self) -> bool {
-        if self.view.is_null() || self.surface_ptr.is_null() {
+        if self.view.is_null() || self.state_ptr.is_null() {
             return false;
         }
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        unsafe { (*self.surface_ptr).is_text_input_active() }
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        unsafe { (*self.state_ptr).surface.is_text_input_active() }
     }
 
     pub(crate) fn on_key_pressed(&mut self, text: &str) -> bool {
-        if self.view.is_null() || self.surface_ptr.is_null() {
+        if self.view.is_null() || self.state_ptr.is_null() {
             return false;
         }
         let _pool = AutoreleasePool::new();
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        let consumed = surface.on_key_pressed(text);
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let consumed = state.surface.on_key_pressed(text);
         if consumed {
             // SAFETY: `self.view` is a live `NSView`.
             unsafe {
-                sync_first_responder(self.view, surface.is_text_input_active());
+                sync_first_responder(self.view, state.surface.is_text_input_active());
                 set_needs_display(self.view);
             }
         }
@@ -193,13 +201,13 @@ impl NativeWindow {
     }
 
     pub(crate) fn on_key_released(&mut self, text: &str) -> bool {
-        if self.view.is_null() || self.surface_ptr.is_null() {
+        if self.view.is_null() || self.state_ptr.is_null() {
             return false;
         }
         let _pool = AutoreleasePool::new();
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        let consumed = surface.on_key_released(text);
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        let consumed = state.surface.on_key_released(text);
         if consumed {
             // SAFETY: `self.view` is a live `NSView`.
             unsafe { set_needs_display(self.view) };
@@ -208,13 +216,13 @@ impl NativeWindow {
     }
 
     pub(crate) fn on_focus_lost(&mut self) {
-        if self.view.is_null() || self.surface_ptr.is_null() {
+        if self.view.is_null() || self.state_ptr.is_null() {
             return;
         }
         let _pool = AutoreleasePool::new();
-        // SAFETY: `surface_ptr` is owned by this `NativeWindow` on the UI thread.
-        let surface = unsafe { &mut *self.surface_ptr };
-        if surface.on_focus_lost() {
+        // SAFETY: `state_ptr` is owned by this `NativeWindow` on the UI thread.
+        let state = unsafe { &mut *self.state_ptr };
+        if state.surface.on_focus_lost() {
             // SAFETY: `self.view` is a live `NSView`.
             unsafe { set_needs_display(self.view) };
         }
@@ -245,9 +253,9 @@ impl NativeWindow {
 
         if !self.view.is_null() {
             // SAFETY: Clear `samplerSurface` ivar before removing `self.view` so no late AppKit
-            // callback can dereference `self.surface_ptr` during teardown.
+            // callback can dereference `self.state_ptr` during teardown.
             unsafe {
-                set_surface_ptr(self.view, ptr::null_mut());
+                set_state_ptr(self.view, ptr::null_mut());
                 msg_void(self.view, sel(c"unregisterDraggedTypes"));
                 msg_void(self.view, sel(c"removeFromSuperview"));
                 msg_void(self.view, sel(c"release"));
@@ -255,11 +263,11 @@ impl NativeWindow {
             self.view = ptr::null_mut();
         }
 
-        if !self.surface_ptr.is_null() {
+        if !self.state_ptr.is_null() {
             // SAFETY: `self.view` is detached with its ivar cleared and timer invalidated, so
-            // `self.surface_ptr` is uniquely owned here.
-            unsafe { drop(Box::from_raw(self.surface_ptr)) };
-            self.surface_ptr = ptr::null_mut();
+            // `self.state_ptr` is uniquely owned here.
+            unsafe { drop(Box::from_raw(self.state_ptr)) };
+            self.state_ptr = ptr::null_mut();
         }
     }
 }
@@ -368,6 +376,18 @@ fn register_view_class() -> Class {
                 );
                 class_addMethod(
                     allocated,
+                    sel(c"mouseExited:"),
+                    view_mouse_exited as *const () as Imp,
+                    ENCODING_VOID_OBJ.as_ptr(),
+                );
+                class_addMethod(
+                    allocated,
+                    sel(c"cursorUpdate:"),
+                    view_cursor_update as *const () as Imp,
+                    ENCODING_VOID_OBJ.as_ptr(),
+                );
+                class_addMethod(
+                    allocated,
                     sel(c"flagsChanged:"),
                     view_flags_changed as *const () as Imp,
                     ENCODING_VOID_OBJ.as_ptr(),
@@ -405,7 +425,11 @@ fn create_tracking_area(view: Id, frame: CGRect) -> Id {
     if cls.is_null() {
         return ptr::null_mut();
     }
-    let options = NS_TRACKING_MOUSE_MOVED | NS_TRACKING_ACTIVE_ALWAYS | NS_TRACKING_IN_VISIBLE_RECT;
+    let options = NS_TRACKING_MOUSE_ENTERED_AND_EXITED
+        | NS_TRACKING_MOUSE_MOVED
+        | NS_TRACKING_CURSOR_UPDATE
+        | NS_TRACKING_ACTIVE_ALWAYS
+        | NS_TRACKING_IN_VISIBLE_RECT;
     // SAFETY: `NSTrackingArea` implements `alloc` and `initWithRect:options:owner:userInfo:`.
     unsafe {
         let alloc = msg_id(cls, sel(c"alloc"));
@@ -460,7 +484,7 @@ fn create_and_schedule_timer(view: Id) -> Id {
 
 /// # Safety
 /// `view` must be a live instance of `SamplerVst3View`.
-unsafe fn surface_ivar_slot(view: Id) -> Option<*mut *mut ViewSurface> {
+unsafe fn state_ivar_slot(view: Id) -> Option<*mut *mut MacViewState> {
     if view.is_null() {
         return None;
     }
@@ -475,17 +499,32 @@ unsafe fn surface_ivar_slot(view: Id) -> Option<*mut *mut ViewSurface> {
             return None;
         }
         let offset = ivar_getOffset(ivar);
-        Some(view.cast::<u8>().offset(offset).cast::<*mut ViewSurface>())
+        Some(view.cast::<u8>().offset(offset).cast::<*mut MacViewState>())
     }
 }
 
 /// # Safety
 /// `view` must be a live instance of `SamplerVst3View`.
-unsafe fn set_surface_ptr(view: Id, surface_ptr: *mut ViewSurface) {
+unsafe fn set_state_ptr(view: Id, state_ptr: *mut MacViewState) {
     // SAFETY: Caller guarantees `view` is a live `SamplerVst3View`.
-    if let Some(slot) = unsafe { surface_ivar_slot(view) } {
+    if let Some(slot) = unsafe { state_ivar_slot(view) } {
         // SAFETY: `slot` points to the aligned pointer-sized `samplerSurface` ivar inside `view`.
-        unsafe { *slot = surface_ptr };
+        unsafe { *slot = state_ptr };
+    }
+}
+
+/// # Safety
+/// `view` must be a live instance of `SamplerVst3View` accessed on the UI thread.
+unsafe fn get_state<'a>(view: Id) -> Option<&'a mut MacViewState> {
+    // SAFETY: Caller guarantees `view` is a live `SamplerVst3View` on the UI thread.
+    let slot = unsafe { state_ivar_slot(view) }?;
+    // SAFETY: `slot` stores either null or a live `*mut MacViewState` owned by `NativeWindow`.
+    let ptr = unsafe { *slot };
+    if ptr.is_null() {
+        None
+    } else {
+        // SAFETY: Non-null `ptr` is valid on the UI thread until cleared in `NativeWindow::destroy`.
+        Some(unsafe { &mut *ptr })
     }
 }
 
@@ -493,14 +532,30 @@ unsafe fn set_surface_ptr(view: Id, surface_ptr: *mut ViewSurface) {
 /// `view` must be a live instance of `SamplerVst3View` accessed on the UI thread.
 unsafe fn get_surface<'a>(view: Id) -> Option<&'a mut ViewSurface> {
     // SAFETY: Caller guarantees `view` is a live `SamplerVst3View` on the UI thread.
-    let slot = unsafe { surface_ivar_slot(view) }?;
-    // SAFETY: `slot` stores either null or a live `*mut ViewSurface` owned by `NativeWindow`.
-    let ptr = unsafe { *slot };
-    if ptr.is_null() {
-        None
-    } else {
-        // SAFETY: Non-null `ptr` is valid on the UI thread until cleared in `NativeWindow::destroy`.
-        Some(unsafe { &mut *ptr })
+    unsafe { get_state(view) }.map(|state| &mut state.surface)
+}
+
+fn apply_nscursor(cursor: UiCursor) {
+    let cursor_cls = class(c"NSCursor");
+    if cursor_cls.is_null() {
+        return;
+    }
+    let selector = sel(macos_cursor_selector(cursor));
+    // SAFETY: Every selector from `macos_cursor_selector` is a standard `NSCursor` class method
+    // returning an `NSCursor*` that implements `-set`.
+    unsafe {
+        let obj = msg_id(cursor_cls, selector);
+        if !obj.is_null() {
+            msg_void(obj, sel(c"set"));
+        }
+    }
+}
+
+fn sync_cursor(state: &mut MacViewState, force: bool) {
+    let next = state.surface.cursor();
+    if force || next != state.active_cursor {
+        state.active_cursor = next;
+        apply_nscursor(next);
     }
 }
 
@@ -753,7 +808,7 @@ unsafe extern "C" fn view_draw_rect(self_id: Id, _cmd: Sel, _dirty_rect: CGRect)
 unsafe extern "C" fn view_mouse_down(self_id: Id, _cmd: Sel, event: Id) {
     let _pool = AutoreleasePool::new();
     // SAFETY: `self_id` is a live `SamplerVst3View` and `event` is an AppKit `NSEvent`.
-    let Some(surface) = (unsafe { get_surface(self_id) }) else {
+    let Some(state) = (unsafe { get_state(self_id) }) else {
         return;
     };
     // SAFETY: `self_id` and `event` are valid AppKit objects on the UI thread.
@@ -761,10 +816,11 @@ unsafe extern "C" fn view_mouse_down(self_id: Id, _cmd: Sel, event: Id) {
     // SAFETY: `event` is a valid `NSEvent`.
     let (ctrl, shift) = unsafe { event_modifiers(event) };
 
-    let result = surface.on_mouse_down(x, y, ctrl, shift);
+    let result = state.surface.on_mouse_down(x, y, ctrl, shift);
+    sync_cursor(state, false);
     if result.open_file_dialog {
         if let Some(path) = open_wav_file_dialog()
-            && surface.load_file_into_selected_pad(&path)
+            && state.surface.load_file_into_selected_pad(&path)
         {
             // SAFETY: `self_id` is a live `NSView`.
             unsafe { set_needs_display(self_id) };
@@ -778,7 +834,7 @@ unsafe extern "C" fn view_mouse_down(self_id: Id, _cmd: Sel, event: Id) {
 unsafe extern "C" fn view_mouse_moved(self_id: Id, _cmd: Sel, event: Id) {
     let _pool = AutoreleasePool::new();
     // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
-    let Some(surface) = (unsafe { get_surface(self_id) }) else {
+    let Some(state) = (unsafe { get_state(self_id) }) else {
         return;
     };
     // SAFETY: `self_id` and `event` are valid AppKit objects.
@@ -786,7 +842,9 @@ unsafe extern "C" fn view_mouse_moved(self_id: Id, _cmd: Sel, event: Id) {
     // SAFETY: `event` is a valid `NSEvent`.
     let (ctrl, _) = unsafe { event_modifiers(event) };
 
-    if surface.on_mouse_move(x, y, ctrl) {
+    let dirty = state.surface.on_mouse_move(x, y, ctrl);
+    sync_cursor(state, false);
+    if dirty {
         // SAFETY: `self_id` is a live `NSView`.
         unsafe { set_needs_display(self_id) };
     }
@@ -795,19 +853,43 @@ unsafe extern "C" fn view_mouse_moved(self_id: Id, _cmd: Sel, event: Id) {
 unsafe extern "C" fn view_mouse_up(self_id: Id, _cmd: Sel, _event: Id) {
     let _pool = AutoreleasePool::new();
     // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
-    let Some(surface) = (unsafe { get_surface(self_id) }) else {
+    let Some(state) = (unsafe { get_state(self_id) }) else {
         return;
     };
-    let dirty = surface.on_mouse_up();
-    if let Some(url) = surface.take_pending_url() {
+    let dirty = state.surface.on_mouse_up();
+    sync_cursor(state, false);
+    if let Some(url) = state.surface.take_pending_url() {
         open_url(url);
     }
     // SAFETY: `self_id` is a live `NSView`; sync first responder with inline text editing.
-    unsafe { sync_first_responder(self_id, surface.is_text_input_active()) };
+    unsafe { sync_first_responder(self_id, state.surface.is_text_input_active()) };
     if dirty {
         // SAFETY: `self_id` is a live `NSView`.
         unsafe { set_needs_display(self_id) };
     }
+}
+
+unsafe extern "C" fn view_mouse_exited(self_id: Id, _cmd: Sel, _event: Id) {
+    let _pool = AutoreleasePool::new();
+    // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
+    let Some(state) = (unsafe { get_state(self_id) }) else {
+        return;
+    };
+    let dirty = state.surface.on_mouse_leave();
+    sync_cursor(state, true);
+    if dirty {
+        // SAFETY: `self_id` is a live `NSView`.
+        unsafe { set_needs_display(self_id) };
+    }
+}
+
+unsafe extern "C" fn view_cursor_update(self_id: Id, _cmd: Sel, _event: Id) {
+    let _pool = AutoreleasePool::new();
+    // SAFETY: `self_id` is a live `SamplerVst3View` on the UI thread.
+    let Some(state) = (unsafe { get_state(self_id) }) else {
+        return;
+    };
+    sync_cursor(state, true);
 }
 
 /// # Safety

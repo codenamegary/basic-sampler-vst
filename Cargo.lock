@@ -3570,6 +3570,7 @@ name = "sampler"
 version = "0.8.0"
 dependencies = [
  "cpal",
+ "i-slint-core",
  "slint",
  "slint-build",
 ]
