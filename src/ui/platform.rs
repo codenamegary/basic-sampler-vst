@@ -35,6 +35,7 @@ pub(crate) enum UiCursor {
 }
 
 impl UiCursor {
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) const COUNT: usize = 8;
 
     #[cfg(any(target_os = "windows", test))]
@@ -50,6 +51,7 @@ impl UiCursor {
     ];
 
     /// Returns a dense `0..COUNT` index for fixed-size platform cursor caches.
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     #[inline]
     #[must_use]
     pub(crate) const fn index(self) -> usize {
@@ -248,4 +250,17 @@ pub(super) fn ensure_software_platform() {
 /// Takes the `SamplerSoftwareWindow` created by the most recent `SamplerWindow::new()`.
 pub(super) fn take_last_created_window() -> Option<Rc<SamplerSoftwareWindow>> {
     LAST_CREATED_WINDOW.with(|slot| slot.borrow_mut().take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_cursor_indices_are_dense_and_match_all() {
+        assert_eq!(UiCursor::ALL.len(), UiCursor::COUNT);
+        for (expected, cursor) in UiCursor::ALL.iter().enumerate() {
+            assert_eq!(cursor.index(), expected);
+        }
+    }
 }
