@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.8.0...v0.9.0) (2026-12-17)
+
+
+### Features
+
+* **preview:** add standalone audio bridge and Audio I/O popover ([#18](https://github.com/codenamegary/basic-sampler-vst/issues/18)) ([bd83ca6](https://github.com/codenamegary/basic-sampler-vst/commit/bd83ca611ddfe9e64575dadc08c341753c880c08))
+
+
+### Bug Fixes
+
+* **ui:** wire native VST mouse cursors across Win32, X11, and macOS ([#20](https://github.com/codenamegary/basic-sampler-vst/issues/20)) ([735315e](https://github.com/codenamegary/basic-sampler-vst/commit/735315e36d6aa5c5a44c36d4ccf5a52baa1ae0db))
+
 ## [0.8.0](https://github.com/codenamegary/basic-sampler-vst/compare/v0.7.0...v0.8.0) (2026-12-16)
 
 
