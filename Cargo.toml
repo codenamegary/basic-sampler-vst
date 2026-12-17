@@ -22,6 +22,7 @@ default = []
 preview = ["slint/backend-winit", "slint/renderer-software", "dep:cpal"]
 
 [dependencies]
+i-slint-core = { version = "1.19", default-features = false }
 slint = { version = "1.19", default-features = false, features = ["std", "renderer-software", "compat-1-2"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

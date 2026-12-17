@@ -189,6 +189,9 @@ export component ZoneLanes inherits Rectangle {
                             root.zone-pointer-down(nx, y-px, rw, rh);
                         } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
                             root.zone-pointer-up(nx, y-px, rw, rh);
+                            if (!self.has-hover) {
+                                root.zone-pointer-leave();
+                            }
                         }
                     }
                 }

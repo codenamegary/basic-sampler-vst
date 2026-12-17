@@ -137,11 +137,15 @@ mod macos_test {
     type ObjcBool = bool;
     #[cfg(target_arch = "aarch64")]
     const OBJC_NO: ObjcBool = false;
+    #[cfg(target_arch = "aarch64")]
+    const OBJC_YES: ObjcBool = true;
 
     #[cfg(not(target_arch = "aarch64"))]
     type ObjcBool = i8;
     #[cfg(not(target_arch = "aarch64"))]
     const OBJC_NO: ObjcBool = 0;
+    #[cfg(not(target_arch = "aarch64"))]
+    const OBJC_YES: ObjcBool = 1;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -226,6 +230,14 @@ mod macos_test {
             unsafe { transmute(objc_msgSend as *const ()) };
         // SAFETY: Caller guarantees receiver and selector match.
         unsafe { f(obj, s) }
+    }
+
+    unsafe fn msg_bool_sel(obj: Id, s: Sel, arg: Sel) -> ObjcBool {
+        // SAFETY: Exact non-variadic cast of `objc_msgSend`.
+        let f: unsafe extern "C" fn(Id, Sel, Sel) -> ObjcBool =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        // SAFETY: Caller guarantees receiver and selector match.
+        unsafe { f(obj, s, arg) }
     }
 
     unsafe fn msg_id_usize(obj: Id, s: Sel, arg: usize) -> Id {
@@ -393,6 +405,39 @@ mod macos_test {
             let child_bounds = msg_rect(child_view, sel(c"bounds"));
             assert!((child_bounds.size.width - f64::from(width)).abs() < 0.5);
             assert!((child_bounds.size.height - f64::from(height)).abs() < 0.5);
+
+            // Verify cursor lifecycle selectors are registered and all NSCursor shapes resolve.
+            assert_eq!(
+                msg_bool_sel(
+                    child_view,
+                    sel(c"respondsToSelector:"),
+                    sel(c"cursorUpdate:")
+                ),
+                OBJC_YES,
+            );
+            assert_eq!(
+                msg_bool_sel(
+                    child_view,
+                    sel(c"respondsToSelector:"),
+                    sel(c"mouseExited:")
+                ),
+                OBJC_YES,
+            );
+            let cursor_cls = cls(c"NSCursor");
+            assert!(!cursor_cls.is_null());
+            for name in [
+                c"arrowCursor",
+                c"pointingHandCursor",
+                c"resizeLeftRightCursor",
+                c"resizeUpDownCursor",
+                c"openHandCursor",
+                c"closedHandCursor",
+                c"IBeamCursor",
+                c"operationNotAllowedCursor",
+            ] {
+                let cursor_obj = msg_id(cursor_cls, sel(name));
+                assert!(!cursor_obj.is_null(), "NSCursor missing selector {name:?}");
+            }
 
             // Render the NSView into an NSBitmapImageRep and verify orientation + RGB channel order.
             let rep = msg_id_rect(

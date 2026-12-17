@@ -15,6 +15,7 @@ use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use crate::bridge::SharedAudioBridge;
 use crate::sampler::{NUM_PADS, PadConfig, PadState};
 
+pub(crate) use platform::UiCursor;
 pub(crate) use surface::ViewSurface;
 
 pub(crate) const VIEW_WIDTH: i32 = 1020;
@@ -88,6 +89,15 @@ impl ZoneCursorMode {
             None => Self::Default,
             Some((_, ZoneDragMode::Left | ZoneDragMode::Right)) => Self::Resize,
             Some((_, ZoneDragMode::Move)) => Self::Grab,
+        }
+    }
+
+    const fn to_ui_cursor(self) -> UiCursor {
+        match self {
+            Self::Default => UiCursor::Default,
+            Self::Resize => UiCursor::EwResize,
+            Self::Grab => UiCursor::Grab,
+            Self::Grabbing => UiCursor::Grabbing,
         }
     }
 }
@@ -164,6 +174,7 @@ pub(super) struct UiState {
     active_adsr_handle: Option<AdsrHandle>,
     zone_drag: Option<ZoneDragOrigin>,
     zone_cursor_mode: ZoneCursorMode,
+    zone_rail_hovered: bool,
     rec_left: Vec<f32>,
     rec_right: Vec<f32>,
     sidechain_active: bool,
@@ -196,6 +207,7 @@ impl UiState {
             active_adsr_handle: None,
             zone_drag: None,
             zone_cursor_mode: ZoneCursorMode::Default,
+            zone_rail_hovered: false,
             rec_left: Vec::new(),
             rec_right: Vec::new(),
             sidechain_active,
@@ -393,6 +405,12 @@ impl UiState {
             self.zone_cursor_mode = mode;
             win.set_zone_cursor_mode(mode.as_i32());
         }
+    }
+
+    #[must_use]
+    pub(super) fn active_zone_cursor(&self) -> Option<UiCursor> {
+        (self.zone_rail_hovered || self.zone_drag.is_some())
+            .then_some(self.zone_cursor_mode.to_ui_cursor())
     }
 
     fn compute_zone_layout(&self) -> (Vec<ZoneSlot>, usize) {
@@ -1320,6 +1338,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_zone_pointer_hover(move |nx, y_px, rail_w, rail_h| {
             let mut s = st.borrow_mut();
+            s.zone_rail_hovered = true;
             let mode = ZoneCursorMode::from_hover(s.hit_test_zone_bar(nx, y_px, rail_w, rail_h));
             if let Some(w) = weak.upgrade() {
                 s.set_zone_cursor_mode(&w, mode);
@@ -1331,6 +1350,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_zone_pointer_leave(move || {
             let mut s = st.borrow_mut();
+            s.zone_rail_hovered = false;
             if let Some(w) = weak.upgrade() {
                 s.set_zone_cursor_mode(&w, ZoneCursorMode::Default);
             }
@@ -1341,6 +1361,7 @@ pub(super) fn bind_window(
         let weak = window.as_weak();
         window.on_zone_pointer_down(move |nx, y_px, rail_w, rail_h| {
             let mut s = st.borrow_mut();
+            s.zone_rail_hovered = true;
             let Some((idx, mode)) = s.hit_test_zone_bar(nx, y_px, rail_w, rail_h) else {
                 s.zone_drag = None;
                 if let Some(w) = weak.upgrade() {

@@ -10,28 +10,30 @@ use std::sync::{Arc, Once};
 
 use ffi::{
     BeginPaint, BitmapInfo, BitmapInfoHeader, CLASS_NAME, CS_HREDRAW, CS_OWNDC, CS_VREDRAW,
-    CallWindowProcW, CreateWindowExW, DIB_RGB_COLORS, DefWindowProcW, DestroyWindow,
-    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, EDIT_CLASS_NAME, ES_AUTOHSCROLL,
-    EndPaint, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GWLP_USERDATA, GWLP_WNDPROC, GetAsyncKeyState, GetFocus, GetModuleHandleExW, GetOpenFileNameW,
-    GetParent, GetWindowLongPtrW, Hdrop, Hinstance, Hwnd, IDC_ARROW, InvalidateRect, IsWindow,
-    KillTimer, LoadCursorW, MK_CONTROL, MK_SHIFT, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-    OFN_PATHMUSTEXIST, OPEN_VERB, OpenFileNameW, PaintStruct, PostMessageW, RegisterClassExW,
-    ReleaseCapture, SRCCOPY, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetCapture, SetFocus, SetTimer, SetWindowLongPtrW, SetWindowPos, ShellExecuteW, ShowWindow,
-    StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS, VK_CONTROL, VK_SHIFT, WM_APP_OPEN_URL,
-    WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WM_TIMER,
-    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE, WinPoint,
-    WndClassExW,
+    CallWindowProcW, CreateCursor, CreateWindowExW, DIB_RGB_COLORS, DefWindowProcW, DestroyCursor,
+    DestroyWindow, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, EDIT_CLASS_NAME,
+    ES_AUTOHSCROLL, EndPaint, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GWLP_USERDATA, GWLP_WNDPROC, GetAsyncKeyState,
+    GetFocus, GetModuleHandleExW, GetOpenFileNameW, GetParent, GetSystemMetrics, GetWindowLongPtrW,
+    Hcursor, Hdrop, Hinstance, Hwnd, IDC_ARROW, InvalidateRect, IsWindow, KillTimer, LoadCursorW,
+    MK_CONTROL, MK_SHIFT, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPEN_VERB,
+    OpenFileNameW, PaintStruct, PostMessageW, RegisterClassExW, ReleaseCapture, SM_CXCURSOR,
+    SM_CYCURSOR, SRCCOPY, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetCapture, SetCursor, SetFocus, SetTimer, SetWindowLongPtrW, SetWindowPos, ShellExecuteW,
+    ShowWindow, StretchDIBits, TIMER_ID, TIMER_INTERVAL_MS, TME_LEAVE, TrackMouseEvent, VK_CONTROL,
+    VK_SHIFT, WM_APP_OPEN_URL, WM_CAPTURECHANGED, WM_CHAR, WM_DROPFILES, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSELEAVE,
+    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_VISIBLE, WinPoint, WndClassExW,
 };
 use protocol::{
-    should_consume_win32_key_event, should_end_edit_on_kill_focus, win32_char_to_slint_text,
-    win32_dlg_code, win32_vk_to_slint_text,
+    CLOSED_HAND_ART, IDC_SIZEALL, OPEN_HAND_ART, Win32CursorKind, build_cursor_masks,
+    is_client_hit_test, should_consume_win32_key_event, should_end_edit_on_kill_focus,
+    win32_char_to_slint_text, win32_cursor_kind, win32_dlg_code, win32_vk_to_slint_text,
 };
 
 use crate::bridge::SharedAudioBridge;
-use crate::ui::ViewSurface;
+use crate::ui::{UiCursor, ViewSurface};
 
 #[must_use]
 pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
@@ -58,6 +60,101 @@ pub(crate) fn open_url(url: &str) {
     };
 }
 
+struct Win32CursorCache {
+    handles: [Hcursor; UiCursor::COUNT],
+    owned_open_hand: Hcursor,
+    owned_closed_hand: Hcursor,
+}
+
+impl Win32CursorCache {
+    fn new() -> Self {
+        let h_instance = dll_hinstance();
+        let mut cache = Self {
+            handles: [ptr::null_mut(); UiCursor::COUNT],
+            owned_open_hand: ptr::null_mut(),
+            owned_closed_hand: ptr::null_mut(),
+        };
+        // SAFETY: `h_instance` is the live module handle returned by `dll_hinstance()`.
+        cache.owned_open_hand = unsafe { create_hand_cursor(h_instance, &OPEN_HAND_ART) };
+        // SAFETY: `h_instance` is the live module handle returned by `dll_hinstance()`.
+        cache.owned_closed_hand = unsafe { create_hand_cursor(h_instance, &CLOSED_HAND_ART) };
+
+        // SAFETY: `IDC_SIZEALL` is a standard integer cursor resource passed to `LoadCursorW`.
+        let fallback_move = unsafe { LoadCursorW(ptr::null_mut(), IDC_SIZEALL as *const u16) };
+
+        for cursor in UiCursor::ALL {
+            let handle = match win32_cursor_kind(cursor) {
+                Win32CursorKind::System(id) => {
+                    // SAFETY: `id` is a standard Win32 `IDC_*` integer resource constant.
+                    unsafe { LoadCursorW(ptr::null_mut(), id as *const u16) }
+                }
+                Win32CursorKind::OpenHand => {
+                    if cache.owned_open_hand.is_null() {
+                        fallback_move
+                    } else {
+                        cache.owned_open_hand
+                    }
+                }
+                Win32CursorKind::ClosedHand => {
+                    if cache.owned_closed_hand.is_null() {
+                        fallback_move
+                    } else {
+                        cache.owned_closed_hand
+                    }
+                }
+            };
+            cache.handles[cursor.index()] = handle;
+        }
+        cache
+    }
+
+    #[inline]
+    fn handle(&self, cursor: UiCursor) -> Hcursor {
+        self.handles[cursor.index()]
+    }
+}
+
+impl Drop for Win32CursorCache {
+    fn drop(&mut self) {
+        for slot in [&mut self.owned_open_hand, &mut self.owned_closed_hand] {
+            if !slot.is_null() {
+                // SAFETY: Handle was created by `CreateCursor` and is destroyed once on drop.
+                unsafe { DestroyCursor(*slot) };
+                *slot = ptr::null_mut();
+            }
+        }
+        self.handles.fill(ptr::null_mut());
+    }
+}
+
+/// # Safety
+/// `h_instance` must be a valid module `HINSTANCE` for this DLL.
+unsafe fn create_hand_cursor(h_instance: Hinstance, art: &[&str; 16]) -> Hcursor {
+    // SAFETY: `GetSystemMetrics` with `SM_CXCURSOR` returns the system cursor width in pixels.
+    let cx = unsafe { GetSystemMetrics(SM_CXCURSOR) };
+    // SAFETY: `GetSystemMetrics` with `SM_CYCURSOR` returns the system cursor height in pixels.
+    let cy = unsafe { GetSystemMetrics(SM_CYCURSOR) };
+    let width = usize::try_from(cx).unwrap_or(32).clamp(16, 128);
+    let height = usize::try_from(cy).unwrap_or(32).clamp(16, 128);
+    let masks = build_cursor_masks(art, width, height);
+    let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height)) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Caller guarantees `h_instance` is valid; `masks.and_mask` and `masks.xor_mask`
+    // are sized to `row_bytes * height` matching `(w, h)`.
+    unsafe {
+        CreateCursor(
+            h_instance,
+            masks.hot_x,
+            masks.hot_y,
+            w,
+            h,
+            masks.and_mask.as_ptr(),
+            masks.xor_mask.as_ptr(),
+        )
+    }
+}
+
 /// Shared UI-thread window state stored in `GWLP_USERDATA` for both the Slint canvas HWND
 /// and the hidden native `"EDIT"` child HWND used to trap DAW hotkeys during text entry.
 struct Win32WindowState {
@@ -66,6 +163,9 @@ struct Win32WindowState {
     orig_edit_proc: usize,
     prev_focus: Hwnd,
     text_focus_active: bool,
+    tracking_mouse_leave: bool,
+    active_cursor: UiCursor,
+    cursors: Win32CursorCache,
     surface: ViewSurface,
 }
 
@@ -140,6 +240,9 @@ impl NativeWindow {
             orig_edit_proc: 0,
             prev_focus: ptr::null_mut(),
             text_focus_active: false,
+            tracking_mouse_leave: false,
+            active_cursor: UiCursor::Default,
+            cursors: Win32CursorCache::new(),
             surface,
         }));
 
@@ -275,6 +378,7 @@ impl NativeWindow {
         }
         if !self.state_ptr.is_null() {
             // SAFETY: Both HWNDs are detached/destroyed, so `state_ptr` is uniquely owned here.
+            // Dropping `Win32WindowState` releases `Win32CursorCache` via its `Drop` impl.
             unsafe { drop(Box::from_raw(self.state_ptr)) };
             self.state_ptr = ptr::null_mut();
         }
@@ -399,6 +503,36 @@ fn open_wav_file_dialog(owner: Hwnd) -> Option<String> {
 unsafe fn invalidate(hwnd: Hwnd) {
     // SAFETY: Caller passes a valid live `hwnd`; request repaint without background erase.
     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+}
+
+/// Applies `state.surface.cursor()` to the Win32 thread cursor immediately when it changes.
+fn sync_cursor(state: &mut Win32WindowState) {
+    let next = state.surface.cursor();
+    if next != state.active_cursor {
+        state.active_cursor = next;
+        let handle = state.cursors.handle(next);
+        if !handle.is_null() {
+            // SAFETY: `handle` is a valid Win32 `HCURSOR` owned or shared for this UI thread.
+            unsafe { SetCursor(handle) };
+        }
+    }
+}
+
+/// Requests a one-shot `WM_MOUSELEAVE` notification for `state.hwnd` so hover and cursor reset on exit.
+fn ensure_mouse_leave_tracking(state: &mut Win32WindowState) {
+    if state.tracking_mouse_leave || state.hwnd.is_null() {
+        return;
+    }
+    let mut tme = TrackMouseEvent {
+        cb_size: u32::try_from(size_of::<TrackMouseEvent>()).unwrap_or(24),
+        dw_flags: TME_LEAVE,
+        hwnd_track: state.hwnd,
+        dw_hover_time: 0,
+    };
+    // SAFETY: `tme` is fully initialized with `cb_size == size_of::<TrackMouseEvent>()` and `state.hwnd` is live.
+    if unsafe { TrackMouseEvent(&mut tme) } != 0 {
+        state.tracking_mouse_leave = true;
+    }
 }
 
 /// Synchronizes Win32 keyboard focus with Slint's active text-input state by focusing
@@ -614,6 +748,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         // SAFETY: `state_ptr` is non-null and valid on the UI thread.
         let state = unsafe { &mut *state_ptr };
         let dirty = state.surface.on_mouse_up();
+        sync_cursor(state);
         let has_url = state.surface.has_pending_url();
         // SAFETY: Claim or release native `"EDIT"` keyboard focus to match text-input state.
         unsafe { sync_text_input_focus(state) };
@@ -633,6 +768,19 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_SETCURSOR => {
+            if is_client_hit_test(lparam) {
+                state.active_cursor = state.surface.cursor();
+                let handle = state.cursors.handle(state.active_cursor);
+                if !handle.is_null() {
+                    // SAFETY: `handle` is a valid Win32 `HCURSOR` on this UI thread.
+                    unsafe { SetCursor(handle) };
+                    return 1;
+                }
+            }
+            // SAFETY: Forward non-client hit tests (host borders/title bar) to Win32 default handler.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_GETDLGCODE => win32_dlg_code(state.surface.is_text_input_active()),
         WM_SETFOCUS => {
             if state.surface.is_text_input_active() && !state.edit_hwnd.is_null() {
@@ -696,9 +844,22 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             0
         }
         WM_MOUSEMOVE => {
+            ensure_mouse_leave_tracking(state);
             let (x, y) = decode_mouse_xy(lparam);
             let ctrl = (wparam & MK_CONTROL) != 0 || is_ctrl_down();
-            if state.surface.on_mouse_move(x, y, ctrl) {
+            let dirty = state.surface.on_mouse_move(x, y, ctrl);
+            sync_cursor(state);
+            if dirty {
+                // SAFETY: `hwnd` is valid.
+                unsafe { invalidate(hwnd) };
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse_leave = false;
+            let dirty = state.surface.on_mouse_leave();
+            sync_cursor(state);
+            if dirty {
                 // SAFETY: `hwnd` is valid.
                 unsafe { invalidate(hwnd) };
             }
@@ -709,6 +870,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             let ctrl = (wparam & MK_CONTROL) != 0 || is_ctrl_down();
             let shift = (wparam & MK_SHIFT) != 0 || is_shift_down();
             let result = state.surface.on_mouse_down(x, y, ctrl, shift);
+            sync_cursor(state);
             // SAFETY: Synchronize edit focus trap if clicking outside committed/cancelled an edit.
             unsafe { sync_text_input_focus(state) };
             if result.open_file_dialog {
@@ -752,6 +914,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         }
         WM_CAPTURECHANGED => {
             let dirty = state.surface.on_mouse_up();
+            sync_cursor(state);
             let has_url = state.surface.has_pending_url();
             if dirty {
                 // SAFETY: `hwnd` is valid.

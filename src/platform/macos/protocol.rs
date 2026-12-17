@@ -1,8 +1,27 @@
-//! Pure macOS platform helpers: modifier decoding, coordinates, file URLs, and bitmap sizing.
+//! Pure macOS platform helpers: modifier decoding, cursor selectors, coordinates, file URLs, and bitmap sizing.
+
+use std::ffi::CStr;
+
+use crate::ui::UiCursor;
 
 pub(super) const NS_EVENT_MODIFIER_FLAG_SHIFT: usize = 1 << 17;
 pub(super) const NS_EVENT_MODIFIER_FLAG_CONTROL: usize = 1 << 18;
 pub(super) const NS_EVENT_MODIFIER_FLAG_COMMAND: usize = 1 << 20;
+
+/// Maps each `UiCursor` to its AppKit `NSCursor` class method selector.
+#[must_use]
+pub(super) const fn macos_cursor_selector(cursor: UiCursor) -> &'static CStr {
+    match cursor {
+        UiCursor::Default => c"arrowCursor",
+        UiCursor::Pointer => c"pointingHandCursor",
+        UiCursor::EwResize => c"resizeLeftRightCursor",
+        UiCursor::NsResize => c"resizeUpDownCursor",
+        UiCursor::Grab => c"openHandCursor",
+        UiCursor::Grabbing => c"closedHandCursor",
+        UiCursor::Text => c"IBeamCursor",
+        UiCursor::NotAllowed => c"operationNotAllowedCursor",
+    }
+}
 
 /// Returns whether a VST3 platform type string selects the macOS `NSView` backend.
 #[must_use]
@@ -199,5 +218,34 @@ mod tests {
         );
         assert_eq!(macos_key_to_slint_text(0, "a").as_deref(), Some("a"));
         assert_eq!(macos_key_to_slint_text(0x7A, "\u{F704}"), None); // F1 ignored
+    }
+
+    #[test]
+    fn maps_every_ui_cursor_to_nscursor_selector() {
+        use crate::ui::UiCursor;
+
+        assert_eq!(macos_cursor_selector(UiCursor::Default), c"arrowCursor");
+        assert_eq!(
+            macos_cursor_selector(UiCursor::Pointer),
+            c"pointingHandCursor"
+        );
+        assert_eq!(
+            macos_cursor_selector(UiCursor::EwResize),
+            c"resizeLeftRightCursor"
+        );
+        assert_eq!(
+            macos_cursor_selector(UiCursor::NsResize),
+            c"resizeUpDownCursor"
+        );
+        assert_eq!(macos_cursor_selector(UiCursor::Grab), c"openHandCursor");
+        assert_eq!(
+            macos_cursor_selector(UiCursor::Grabbing),
+            c"closedHandCursor"
+        );
+        assert_eq!(macos_cursor_selector(UiCursor::Text), c"IBeamCursor");
+        assert_eq!(
+            macos_cursor_selector(UiCursor::NotAllowed),
+            c"operationNotAllowedCursor"
+        );
     }
 }

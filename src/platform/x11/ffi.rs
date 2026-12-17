@@ -562,6 +562,12 @@ pub(super) struct X11Lib {
     pub(super) lookup_string:
         unsafe extern "C" fn(*mut XKeyEvent, *mut c_char, c_int, *mut KeySym, *mut c_void) -> c_int,
     pub(super) set_input_focus: unsafe extern "C" fn(*mut Display, Window, c_int, Time) -> c_int,
+    pub(super) create_font_cursor: unsafe extern "C" fn(*mut Display, c_uint) -> Cursor,
+    pub(super) define_cursor: unsafe extern "C" fn(*mut Display, Window, Cursor) -> c_int,
+    pub(super) undefine_cursor: unsafe extern "C" fn(*mut Display, Window) -> c_int,
+    pub(super) free_cursor: unsafe extern "C" fn(*mut Display, Cursor) -> c_int,
+    pub(super) xcursor_library_load_cursor:
+        Option<unsafe extern "C" fn(*mut Display, *const c_char) -> Cursor>,
     pub(super) free: unsafe extern "C" fn(*mut c_void) -> c_int,
 }
 
@@ -624,6 +630,11 @@ impl X11Lib {
                     send_event: load_sym(handle, c"XSendEvent")?,
                     lookup_string: load_sym(handle, c"XLookupString")?,
                     set_input_focus: load_sym(handle, c"XSetInputFocus")?,
+                    create_font_cursor: load_sym(handle, c"XCreateFontCursor")?,
+                    define_cursor: load_sym(handle, c"XDefineCursor")?,
+                    undefine_cursor: load_sym(handle, c"XUndefineCursor")?,
+                    free_cursor: load_sym(handle, c"XFreeCursor")?,
+                    xcursor_library_load_cursor: load_xcursor_symbol(),
                     free: load_sym(handle, c"XFree")?,
                 })
             })()
@@ -660,6 +671,26 @@ fn open_libx11() -> *mut c_void {
     }
     // SAFETY: Fallback to unversioned soname if `libX11.so.6` is unavailable.
     unsafe { dlopen(c"libX11.so".as_ptr(), flags) }
+}
+
+fn load_xcursor_symbol() -> Option<unsafe extern "C" fn(*mut Display, *const c_char) -> Cursor> {
+    let flags = RTLD_LAZY | RTLD_LOCAL;
+    // SAFETY: Passing static null-terminated library names to `dlopen`.
+    let mut handle = unsafe { dlopen(c"libXcursor.so.1".as_ptr(), flags) };
+    if handle.is_null() {
+        // SAFETY: Fallback to unversioned soname if `libXcursor.so.1` is unavailable.
+        handle = unsafe { dlopen(c"libXcursor.so".as_ptr(), flags) };
+    }
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: `handle` is non-null and `XcursorLibraryLoadCursor` matches the C signature.
+    let sym = unsafe { load_sym(handle, c"XcursorLibraryLoadCursor") };
+    if sym.is_none() {
+        // SAFETY: Release `handle` if the symbol was missing; otherwise keep it resident.
+        unsafe { dlclose(handle) };
+    }
+    sym
 }
 
 #[cfg(test)]

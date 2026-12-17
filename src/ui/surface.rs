@@ -1,14 +1,15 @@
-//! Platform-agnostic surface combining a Slint `MinimalSoftwareWindow` with `UiState`.
+//! Platform-agnostic surface combining `SamplerSoftwareWindow` with `UiState`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{LogicalPosition, PhysicalSize, SharedString};
 
-use super::platform::{XrgbPixel, ensure_software_platform, take_last_created_window};
+use super::platform::{
+    SamplerSoftwareWindow, UiCursor, XrgbPixel, ensure_software_platform, take_last_created_window,
+};
 use super::{NUM_PADS, SamplerWindow, UiMouseResult, UiState, UrlOpenMode, bind_window};
 use crate::bridge::SharedAudioBridge;
 
@@ -27,7 +28,7 @@ fn checked_pixel_count(width: i32, height: i32) -> Option<(i32, i32, usize)> {
 /// Shared Slint UI + software pixel surface used by OS window backends (Win32, X11, macOS).
 pub(crate) struct ViewSurface {
     window: SamplerWindow,
-    adapter: Rc<MinimalSoftwareWindow>,
+    adapter: Rc<SamplerSoftwareWindow>,
     state: Rc<RefCell<UiState>>,
     xrgb_buf: Vec<XrgbPixel>,
     pixels: Vec<u32>,
@@ -48,7 +49,7 @@ impl ViewSurface {
         let window = SamplerWindow::new().ok()?;
         let adapter = take_last_created_window()?;
 
-        adapter.set_size(PhysicalSize::new(
+        adapter.set_window_size(PhysicalSize::new(
             u32::try_from(w).ok()?,
             u32::try_from(h).ok()?,
         ));
@@ -79,7 +80,7 @@ impl ViewSurface {
         };
         self.width = w;
         self.height = h;
-        self.adapter.set_size(PhysicalSize::new(uw, uh));
+        self.adapter.set_window_size(PhysicalSize::new(uw, uh));
         self.xrgb_buf.resize(pixel_count, XrgbPixel(0));
         self.pixels.resize(pixel_count, 0);
         self.dirty = true;
@@ -115,6 +116,7 @@ impl ViewSurface {
         }
         self.adapter
             .dispatch_event(WindowEvent::PointerMoved { position: pos });
+        self.sync_zone_cursor();
         self.dirty = true;
         true
     }
@@ -141,6 +143,7 @@ impl ViewSurface {
             position: pos,
             button: PointerEventButton::Left,
         });
+        self.sync_zone_cursor();
 
         let open_file_dialog = {
             let mut st = self.state.borrow_mut();
@@ -160,8 +163,33 @@ impl ViewSurface {
             position: self.last_pos,
             button: PointerEventButton::Left,
         });
+        self.sync_zone_cursor();
         self.dirty = true;
         true
+    }
+
+    pub(crate) fn on_mouse_leave(&mut self) -> bool {
+        self.adapter.dispatch_event(WindowEvent::PointerExited);
+        {
+            let mut st = self.state.borrow_mut();
+            st.zone_rail_hovered = false;
+        }
+        self.adapter.set_cursor(UiCursor::Default);
+        self.dirty = true;
+        true
+    }
+
+    /// Returns the OS cursor shape requested for the current pointer position and drag state.
+    #[inline]
+    #[must_use]
+    pub(crate) fn cursor(&self) -> UiCursor {
+        self.adapter.cursor()
+    }
+
+    fn sync_zone_cursor(&self) {
+        if let Some(cursor) = self.state.borrow().active_zone_cursor() {
+            self.adapter.set_cursor(cursor);
+        }
     }
 
     /// Returns whether a UI click queued a URL to open after the event handler unwinds.

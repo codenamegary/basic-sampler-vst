@@ -13,22 +13,22 @@ use std::sync::Arc;
 use ffi::{
     ANY_PROPERTY_TYPE, Atom, BUTTON_PRESS, BUTTON_PRESS_MASK, BUTTON_RELEASE, BUTTON_RELEASE_MASK,
     BUTTON1, CLIENT_MESSAGE, CONFIGURE_NOTIFY, CONTROL_MASK, CURRENT_TIME, CW_BACK_PIXMAP,
-    CW_BORDER_PIXEL, CW_COLORMAP, CW_EVENT_MASK, Display, ENTER_NOTIFY, ENTER_WINDOW_MASK, EXPOSE,
-    EXPOSURE_MASK, FOCUS_CHANGE_MASK, FOCUS_OUT, Gc, INPUT_OUTPUT, KEY_PRESS, KEY_PRESS_MASK,
-    KEY_RELEASE, KEY_RELEASE_MASK, KeySym, LEAVE_NOTIFY, LEAVE_WINDOW_MASK, LSB_FIRST,
-    MOTION_NOTIFY, NO_EVENT_MASK, POINTER_MOTION_MASK, PROP_MODE_REPLACE, REVERT_TO_PARENT,
-    SELECTION_NOTIFY, SHIFT_MASK, STRUCTURE_NOTIFY_MASK, TIMER_INTERVAL_MS, Time, Window, X11Lib,
-    XA_ATOM, XClientMessageData, XClientMessageEvent, XEvent, XImage, XSelectionEvent,
-    XSetWindowAttributes, XWindowAttributes, Z_PIXMAP,
+    CW_BORDER_PIXEL, CW_COLORMAP, CW_EVENT_MASK, Cursor, Display, ENTER_NOTIFY, ENTER_WINDOW_MASK,
+    EXPOSE, EXPOSURE_MASK, FOCUS_CHANGE_MASK, FOCUS_OUT, Gc, INPUT_OUTPUT, KEY_PRESS,
+    KEY_PRESS_MASK, KEY_RELEASE, KEY_RELEASE_MASK, KeySym, LEAVE_NOTIFY, LEAVE_WINDOW_MASK,
+    LSB_FIRST, MOTION_NOTIFY, NO_EVENT_MASK, POINTER_MOTION_MASK, PROP_MODE_REPLACE,
+    REVERT_TO_PARENT, SELECTION_NOTIFY, SHIFT_MASK, STRUCTURE_NOTIFY_MASK, TIMER_INTERVAL_MS, Time,
+    Window, X11Lib, XA_ATOM, XClientMessageData, XClientMessageEvent, XEvent, XImage,
+    XSelectionEvent, XSetWindowAttributes, XWindowAttributes, Z_PIXMAP,
 };
 use protocol::{
     decode_xdnd_root_xy, open_url_with, pack_pixels_for_x11, parse_file_dialog_output,
-    parse_xdnd_uri_list, x11_key_to_slint_text,
+    parse_xdnd_uri_list, x11_cursor_names, x11_font_cursor_shape, x11_key_to_slint_text,
 };
 use runloop::RunLoopRegistration;
 
 use crate::bridge::SharedAudioBridge;
-use crate::ui::ViewSurface;
+use crate::ui::{UiCursor, ViewSurface};
 
 #[must_use]
 pub(crate) fn is_platform_type_supported(platform_type: &[u8]) -> bool {
@@ -99,6 +99,8 @@ struct X11State {
     surface: ViewSurface,
     pixel_scratch: Vec<u32>,
     ctrl_down: bool,
+    active_cursor: UiCursor,
+    cursors: [Cursor; UiCursor::COUNT],
     atoms: XdndAtoms,
     xdnd_source: Window,
     xdnd_drop_x: i32,
@@ -175,6 +177,56 @@ impl X11State {
         }
     }
 
+    fn sync_cursor(&mut self) {
+        let next = self.surface.cursor();
+        if next == self.active_cursor {
+            return;
+        }
+        self.active_cursor = next;
+        if next == UiCursor::Default {
+            // SAFETY: `self.display` and `self.window` are live; restore default inherited cursor.
+            unsafe {
+                (self.x11.undefine_cursor)(self.display, self.window);
+                (self.x11.flush)(self.display);
+            }
+            return;
+        }
+        let cursor = self.resolve_cursor(next);
+        // SAFETY: `self.display` and `self.window` are live; `cursor` is a valid X11 cursor or 0.
+        unsafe {
+            if cursor != 0 {
+                (self.x11.define_cursor)(self.display, self.window, cursor);
+            } else {
+                (self.x11.undefine_cursor)(self.display, self.window);
+            }
+            (self.x11.flush)(self.display);
+        }
+    }
+
+    fn resolve_cursor(&mut self, kind: UiCursor) -> Cursor {
+        let slot = &mut self.cursors[kind.index()];
+        if *slot != 0 {
+            return *slot;
+        }
+        if let Some(load_named) = self.x11.xcursor_library_load_cursor {
+            for name in x11_cursor_names(kind) {
+                // SAFETY: `self.display` is live and `name` is a static null-terminated ASCII CStr.
+                let loaded = unsafe { load_named(self.display, name.as_ptr()) };
+                if loaded != 0 {
+                    *slot = loaded;
+                    return loaded;
+                }
+            }
+        }
+        if let Some(shape) = x11_font_cursor_shape(kind) {
+            // SAFETY: `self.display` is live and `shape` is a standard `<X11/cursorfont.h>` glyph id.
+            let loaded = unsafe { (self.x11.create_font_cursor)(self.display, shape) };
+            *slot = loaded;
+            return loaded;
+        }
+        0
+    }
+
     fn drain_events(&mut self) {
         let mut needs_paint = false;
         // SAFETY: `self.display` is live and accessed exclusively on the UI thread.
@@ -215,7 +267,9 @@ impl X11State {
                 let ev = unsafe { event.motion };
                 let ctrl = (ev.state & CONTROL_MASK) != 0;
                 self.ctrl_down = ctrl;
-                self.surface.on_mouse_move(ev.x, ev.y, ctrl)
+                let dirty = self.surface.on_mouse_move(ev.x, ev.y, ctrl);
+                self.sync_cursor();
+                dirty
             }
             BUTTON_PRESS => {
                 // SAFETY: `kind == BUTTON_PRESS` guarantees `event.button` is active.
@@ -227,6 +281,7 @@ impl X11State {
                 let shift = (ev.state & SHIFT_MASK) != 0;
                 self.ctrl_down = ctrl;
                 let res = self.surface.on_mouse_down(ev.x, ev.y, ctrl, shift);
+                self.sync_cursor();
                 if self.surface.is_text_input_active() {
                     // SAFETY: `self.display` and `self.window` are live; claim X11 focus while editing.
                     unsafe {
@@ -254,6 +309,7 @@ impl X11State {
                 }
                 self.ctrl_down = (ev.state & CONTROL_MASK) != 0;
                 let dirty = self.surface.on_mouse_up();
+                self.sync_cursor();
                 if let Some(url) = self.surface.take_pending_url() {
                     open_url(url);
                 }
@@ -299,11 +355,19 @@ impl X11State {
                 }
             }
             FOCUS_OUT => self.surface.on_focus_lost(),
-            ENTER_NOTIFY | LEAVE_NOTIFY => {
-                // SAFETY: `kind` is `ENTER_NOTIFY` or `LEAVE_NOTIFY`, so `event.crossing` is active.
+            ENTER_NOTIFY => {
+                // SAFETY: `kind == ENTER_NOTIFY` guarantees `event.crossing` is active.
                 let ev = unsafe { event.crossing };
                 self.ctrl_down = (ev.state & CONTROL_MASK) != 0;
                 false
+            }
+            LEAVE_NOTIFY => {
+                // SAFETY: `kind == LEAVE_NOTIFY` guarantees `event.crossing` is active.
+                let ev = unsafe { event.crossing };
+                self.ctrl_down = (ev.state & CONTROL_MASK) != 0;
+                let dirty = self.surface.on_mouse_leave();
+                self.sync_cursor();
+                dirty
             }
             CLIENT_MESSAGE => {
                 // SAFETY: `kind == CLIENT_MESSAGE` guarantees `event.client` is active.
@@ -799,6 +863,8 @@ impl NativeWindow {
             surface,
             pixel_scratch: Vec::new(),
             ctrl_down: false,
+            active_cursor: UiCursor::Default,
+            cursors: [0; UiCursor::COUNT],
             atoms,
             xdnd_source: 0,
             xdnd_drop_x: 0,
@@ -901,8 +967,14 @@ impl NativeWindow {
             // SAFETY: RunLoop callbacks are detached above, so `state_ptr` is uniquely owned here.
             let state = unsafe { Box::from_raw(self.state_ptr) };
             self.state_ptr = ptr::null_mut();
-            // SAFETY: `state.display`, `state.window`, and `state.gc` are live and destroyed in order.
+            // SAFETY: `state.display`, `state.window`, `state.gc`, and cached cursors are live and destroyed in order.
             unsafe {
+                (state.x11.undefine_cursor)(state.display, state.window);
+                for cursor in state.cursors {
+                    if cursor != 0 {
+                        (state.x11.free_cursor)(state.display, cursor);
+                    }
+                }
                 (state.x11.free_gc)(state.display, state.gc);
                 (state.x11.destroy_window)(state.display, state.window);
                 (state.x11.flush)(state.display);
